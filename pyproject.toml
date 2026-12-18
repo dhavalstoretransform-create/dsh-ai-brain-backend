@@ -1,0 +1,21 @@
+# Tool configuration only. Dependencies are managed in requirements*.txt.
+[project]
+name = "dsh-ai-brain-backend"
+version = "1.0.0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/integration"]
+addopts = "-ra --strict-markers"
+markers = ["evaluation: slow model-quality evaluations (run explicitly)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "ASYNC", "RUF"]
+ignore = ["S101"]  # assert is fine (tests, type narrowing)
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106"]  # hard-coded test secrets
