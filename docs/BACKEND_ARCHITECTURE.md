@@ -12,7 +12,7 @@ independently and, if ever necessary, extracted later.
 | Validation / settings | Pydantic v2, pydantic-settings |
 | Database | PostgreSQL via SQLAlchemy 2 (async, `asyncpg` driver) |
 | Migrations | Alembic (async env, settings-driven URL) |
-| Auth | Built-in JWT (PyJWT, HS256) + Argon2 password hashes |
+| Auth | Built-in: JWT access tokens (PyJWT, HS256), rotating refresh cookies, Argon2id, RBAC in PostgreSQL |
 | Vector store | Qdrant (adapter added in the RAG stage) |
 | Tests / lint | pytest, ruff |
 
@@ -25,19 +25,23 @@ app/
     config.py             Settings: env-driven, validated at startup, secrets as SecretStr
     logging.py            Structured logging, request-id injection, secret redaction
     exceptions.py         AppError hierarchy + centralised handlers (uniform error shape)
-    security.py           Password hashing, JWT create/verify (no FastAPI imports)
+    security.py           Password hashing/policy, access tokens, refresh-token hashing (no FastAPI imports)
+    client.py             ClientInfo: caller IP and user agent
     middleware.py         Request id + security headers + last-resort 500 handler
   api/
-    deps.py               Shared dependencies: settings, DB session, current principal, require_roles
+    deps.py               Shared dependencies: settings, DB session, get_current_user, require_permission/role
+    csrf.py               CSRF check for cookie-authenticated endpoints
     v1/router.py          Aggregates v1 routers; mounted at API_V1_PREFIX
-    v1/endpoints/         Thin HTTP layer for system endpoints (health). Feature modules
-                          contribute their own routers here as they are built.
+    v1/endpoints/         Thin HTTP layer: health, auth, users + roles
   database/
     base.py               DeclarativeBase with naming convention, UUID/timestamp mixins
-    session.py            Lazy async engine + per-request session dependency
+    session.py            Database (engine, pool, ping, dispose), request sessions, transaction()
+    errors.py             Database exception -> HTTP response mapping
     registry.py           Imports every module's models for Alembic autogenerate
   modules/                Business capabilities (one package per bounded context)
-    authentication/       Users, login, token refresh, roles  (schemas.py: Role, Principal)
+    authentication/       Login, refresh-token sessions, rate limiting, password change
+    users/                Users, roles, permissions, user management and escalation rules
+    audit/                Security audit log
     knowledge/            Knowledge sources, ownership, access scopes
     ingestion/            Fetch -> extract -> clean -> chunk (websites, PDFs, podcast transcripts)
     embeddings/           Chunk -> vector via an EmbeddingModel; batching, model versioning
@@ -134,12 +138,15 @@ configuration. A later orchestrator will:
 
 ## Database and migrations
 
-* Async engine is created lazily: the API (and health check) starts without PostgreSQL.
+Details: `DATABASE_ARCHITECTURE.md`. Local services: `LOCAL_DEVELOPMENT.md`, `INFRASTRUCTURE.md`.
+
+* `Database` and `QdrantConnection` are created in the lifespan and closed at shutdown; nothing
+  connects at import time and the API starts without PostgreSQL or Qdrant.
 * Models subclass `app.database.base.Base`; add their import to `database/registry.py`.
 * `alembic revision --autogenerate -m "..."` then review the migration before `alembic upgrade head`.
 * The database URL comes from settings; `alembic.ini` contains no credentials.
 
-## Health endpoint
+## Health endpoints
 
-`GET /api/v1/health` is a liveness check and touches no external service. A readiness endpoint
-that checks PostgreSQL and Qdrant should be added when those dependencies are introduced.
+* `GET /api/v1/health`: liveness, touches no external service.
+* `GET /api/v1/health/readiness`: PostgreSQL and Qdrant checks, 503 if either is down.

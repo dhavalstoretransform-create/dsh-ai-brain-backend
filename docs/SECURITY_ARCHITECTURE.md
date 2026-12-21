@@ -14,23 +14,28 @@ Status legend: **Implemented** (in code and tested) · **Prepared** (structure e
   Rotate `SECRET_KEY` by deploying a new value (invalidates all tokens).
 * The frontend holds no secrets: every `VITE_*` value is public by definition.
 
-## 2. Authentication — Prepared
+## 2. Authentication — Implemented (Stage 2)
 
-* Built-in JWT (`app/core/security.py`): HS256, explicit algorithm allow-list (the token's own `alg`
-  header is not trusted), required `sub/exp/iat/type` claims, issuer check, `jti` for revocation.
-* Access tokens 15 min (max 60); refresh tokens 7 days (max 30). A refresh token is rejected where an
-  access token is expected.
-* Passwords hashed with Argon2id (`argon2-cffi`).
-* Planned: login/refresh/logout endpoints, refresh tokens in httpOnly cookies with rotation and a
-  revocation list, login throttling and account lockout.
+Details: [AUTHENTICATION_ARCHITECTURE.md](AUTHENTICATION_ARCHITECTURE.md), [SESSION_MANAGEMENT.md](SESSION_MANAGEMENT.md).
 
-## 3. Authorization (RBAC) — Prepared
+* Passwords: Argon2id, NIST-style policy (12–128 chars, blocklist, no email name), rehash on login.
+* Access tokens: HS256 JWT, 15 min max, `iss`/`aud`/`exp`/`type` validated, algorithm allow-list.
+  No roles in the token; user, permissions and session status are loaded from PostgreSQL per request.
+* Refresh tokens: 256-bit random, SHA-256 stored, HttpOnly + Secure + SameSite=Strict cookie scoped
+  to `/api/v1/auth`, rotated on every refresh, reuse revokes the whole session, 30-day absolute cap.
+* Generic login failures (same message, status and timing for unknown email / wrong password / disabled).
+* No public registration; first super admin via an interactive script.
+* CSRF on cookie endpoints: SameSite + Origin/Referer allow-list + required `X-CSRF-Protection` header.
 
-* Roles: `admin`, `editor`, `member` (`app/modules/authentication/schemas.py`).
-* `get_current_principal` builds a `Principal` from a verified token, discarding unknown roles.
-* `require_roles(...)` dependency enforces roles per endpoint (tested for 401/403/200).
+## 3. Authorization (RBAC) — Implemented (Stage 2)
+
+Details: [AUTHORIZATION_AND_RBAC.md](AUTHORIZATION_AND_RBAC.md).
+
+* Roles and permissions stored in PostgreSQL; endpoints use `require_permission(...)`.
+* Escalation rules: grant only permissions you hold, manage only users whose permissions are a subset
+  of yours, never yourself; `super_admin` role fixed; last active super admin protected.
+* Owner does not imply access to private member data; resource-level checks come with those records.
 * Frontend route guards (`ProtectedRoute`) are UX only. **The backend authorizes every request.**
-* Planned: object-level checks in services (e.g. a user can only read their conversations).
 
 ## 4. Transport and browser protections — Implemented
 
@@ -56,16 +61,16 @@ Status legend: **Implemented** (in code and tested) · **Prepared** (structure e
 * SQL echo is disabled (it would log bound parameters).
 * Never log request bodies, prompts with personal data, or full LLM responses at INFO level.
 
-## 7. Rate limiting — Planned
+## 7. Rate limiting — Login implemented (Stage 2), rest planned
 
-Two layers:
-
-1. **Edge** (reverse proxy / API gateway): per-IP request limits and body-size limits for all routes.
-2. **Application**: per-user and per-route limits for expensive or sensitive routes: login
-   (e.g. 5/min/IP+username), chat/RAG (tokens per user per day), ingestion jobs (per user concurrent jobs).
-   Use a Redis-backed limiter when multiple workers run; return 429 with the standard error shape.
-
-LLM cost control (per-user token budgets) is part of the same mechanism.
+* **Login (implemented):** failed attempts stored in PostgreSQL (`login_attempts`), counted per email
+  (default 5) and per IP (default 30) in a 15-minute sliding window. At the threshold, attempts are
+  refused with 429 + `Retry-After` until failures age out: no permanent lockout. A per-email advisory
+  lock stops parallel requests from slipping past the limit. Works across API instances.
+* **Edge (planned):** per-IP request and body-size limits at the reverse proxy / gateway.
+* **Expensive routes (planned):** chat/RAG token budgets and ingestion concurrency per user.
+* Behind a proxy, run uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy>` so the client IP
+  is real; the app never trusts `X-Forwarded-For` by itself.
 
 ## 8. Prompt-injection defense — Planned
 
@@ -96,7 +101,15 @@ Untrusted text enters through ingested documents, websites, transcripts and user
   is denied (`ensure_tool_allowed`, `ensure_collection_allowed`).
 * Agents never receive database sessions or provider clients directly; they act only through tools
   implemented as service calls with their own authorization checks.
-* Planned: audit log table recording user, agent, tools, sources, request id for every agent turn.
+* Planned: agent-turn audit entries (user, agent, tools, sources) in the `audit_logs` table added in Stage 2.
+
+## 11. Audit log — Implemented (Stage 2)
+
+`audit_logs` records: login succeeded / failed (with reason) / rate-limited, logout, token refresh,
+token reuse detected, password change, user created / updated / activated / deactivated, role
+assignment, role permission changes. Each entry has actor, target, IP, user agent and request id.
+Credentials, tokens and authorization headers are never written (a key blocklist enforces this even
+if a caller makes a mistake). Rows are append-only; actor/target references survive user deletion.
 
 ## Review findings (initial setup)
 
@@ -106,5 +119,43 @@ Untrusted text enters through ingested documents, websites, transcripts and user
 | 2 | Backend had no `.gitignore` (venv/.env would be committed) | Fixed |
 | 3 | Frontend `.gitignore` did not exclude `.env` | Fixed |
 | 4 | Empty Git repository at drive root `D:\.git` covers every folder on `D:` | Left in place by owner decision; both projects have their own repos, which take precedence |
-| 5 | No authentication endpoints yet; RBAC dependencies exist but no route uses them | Expected; authentication stage |
-| 6 | No rate limiting yet | Planned (section 7) |
+| 5 | No authentication endpoints yet; RBAC dependencies exist but no route uses them | Resolved in Stage 2 |
+| 6 | No rate limiting yet | Login rate limiting done in Stage 2; edge limits planned |
+| 7 | Stage 1: PostgreSQL and Qdrant containers | Ports bound to 127.0.0.1 only; compose refuses empty passwords/keys; Qdrant API key always on; SCRAM auth |
+| 8 | Stage 1: secrets in logs | Formatter replaces DB password, Qdrant key and secret key with `[REDACTED]`; SQL parameters hidden; readiness exposes only `timeout`/`unavailable` |
+| 9 | Stage 1: production Qdrant without key | Rejected by settings validation |
+| 10 | Native PostgreSQL 18 service on this dev machine listens on 0.0.0.0:5432 (all interfaces) | Outside this project; recommend restricting `listen_addresses` or the firewall if it is not meant to be reachable from the network |
+
+## Stage 2 security review
+
+| Area | Result |
+|---|---|
+| Token storage | Access token in JS memory only; refresh token HttpOnly cookie; frontend bundle scanned: no localStorage/sessionStorage use |
+| Password hashing | Argon2id, verified in tests (`$argon2id$` prefix); hashing off the event loop |
+| CSRF | Three layers (SameSite, Origin allow-list, custom header); tested for missing header, missing/foreign/`null` Origin, foreign Referer |
+| CORS | Explicit origins with credentials; preflight tested to deny other origins |
+| Cookies | HttpOnly, SameSite=Strict, Path-scoped, Max-Age; `Secure` enforced in staging/production |
+| Rotation / reuse | Rotation on every refresh; replay revokes the family and its access tokens (tested, also against a live server) |
+| JWT validation | Algorithm allow-list, iss, aud, exp, nbf, type, required claims; `alg=none`, wrong key, tampering tested |
+| Brute force | Per-email and per-IP limits in PostgreSQL, temporary only, audited |
+| Privilege escalation | Grant/manage subset rules, self-change ban, fixed super_admin role, last-super-admin guard (tested) |
+| User enumeration | Identical login failures incl. timing equalisation. Note: `POST /users` returns 409 for an existing email, but only to callers with `users.create` |
+| Audit logging | All required events; secrets excluded and checked by a test |
+| Secret exposure | No secrets in responses, logs or audit rows (tests scan for the passwords and tokens used) |
+| Session revocation | Logout, deactivation, password change and reuse all take effect on the next request |
+
+### Unresolved risks and follow-ups
+
+1. **Access token in memory is readable by injected script.** Any XSS can still act as the user while
+   the page is open. Mitigation is XSS prevention: add a strict Content-Security-Policy where the
+   frontend is hosted (not set yet).
+2. **No password reset or email verification flow.** `is_verified` exists but nothing sets it except
+   admins; reset needs an email provider (later stage).
+3. **No MFA.** Recommended for super_admin and owner accounts before production.
+4. **Token and login-attempt tables grow.** No scheduled cleanup job yet (see SESSION_MANAGEMENT.md).
+5. **IP-based limits depend on correct proxy configuration** (`--forwarded-allow-ips`). Misconfigured,
+   all users may share one IP (false blocks) or the limit may be bypassable.
+6. **Per-request authorization query.** Correct but latency-sensitive: keep the API and Neon in the same region.
+7. **`SECRET_KEY` signs all access tokens.** Rotating it signs everyone out; there is no key-id based rotation yet.
+8. **Failed-login audit rows store the email typed**, which is personal data: include `audit_logs` in
+   the data-retention policy.

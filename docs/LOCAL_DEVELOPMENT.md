@@ -1,0 +1,74 @@
+# Local Development
+
+## Prerequisites
+
+* Python 3.12+ with the project venv (see README)
+* Docker Desktop with the WSL 2 engine running (`docker info` must succeed)
+
+## First-time setup
+
+```powershell
+Copy-Item .env.example .env
+# Generate three secrets and put them in .env:
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # POSTGRES_PASSWORD
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # QDRANT_API_KEY
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # SECRET_KEY
+# Put the same POSTGRES_PASSWORD into DATABASE_URL (replace <POSTGRES_PASSWORD>).
+```
+
+## Start and stop infrastructure
+
+```powershell
+docker compose up -d          # start PostgreSQL + Qdrant in the background
+docker compose ps             # both should show "healthy" after ~20 s
+docker compose logs -f postgres   # follow logs (Ctrl+C to stop following)
+docker compose stop           # stop containers, keep them and their data
+docker compose down           # remove containers, keep data volumes
+docker compose down -v        # remove containers AND delete all local data (irreversible)
+```
+
+## Run the API
+
+```powershell
+.\venv\Scripts\Activate.ps1
+alembic upgrade head          # apply migrations (none exist yet in Stage 1)
+uvicorn app.main:app --reload --port 8000
+```
+
+Check:
+
+* <http://localhost:8000/api/v1/health>: always `healthy` while the process runs
+* <http://localhost:8000/api/v1/health/readiness>: `ready` (200) when both services are up
+* Qdrant dashboard: <http://localhost:6333/dashboard> (enter the `QDRANT_API_KEY`)
+
+Connect with a SQL client: host `127.0.0.1`, port `5433`, database and user from `.env`.
+Or from inside the container: `docker compose exec postgres psql -U dsh_app -d dsh_ai_brain`.
+
+## Run tests
+
+```powershell
+pytest                        # service tests are skipped if containers are down
+$env:REQUIRE_SERVICES="1"; pytest   # make missing services a failure (CI / before merging)
+ruff check . ; ruff format --check .
+```
+
+Tests use the `<POSTGRES_DB>_test` database on 127.0.0.1 and never the database in `DATABASE_URL`.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `docker compose up` → `required variable POSTGRES_PASSWORD is missing a value` | `.env` missing or value empty | Fill in `.env` (see First-time setup) |
+| `docker info` → `Docker Desktop is unable to start` / `WSL 2 kernel file is not found` | WSL 2 kernel not installed or virtualization disabled | Run `wsl --update` in an administrator terminal, restart Docker Desktop. If it still fails, enable virtualization (Intel VT-x / AMD-V) in BIOS/UEFI. |
+| `port is already allocated` for 5433/6333 | Another process uses the port | `netstat -ano \| findstr :5433`, then change `POSTGRES_PORT` (and `DATABASE_URL`) or `QDRANT_HTTP_PORT` (and `QDRANT_URL`) |
+| Readiness `postgres: down`, log `ConnectionRefusedError` | Container not running, or wrong port | `docker compose ps`; check `DATABASE_URL` port = `POSTGRES_PORT` |
+| Log `InvalidPasswordError` | `DATABASE_URL` password ≠ `POSTGRES_PASSWORD`, **or** the volume was initialised with an older password (PostgreSQL only reads `POSTGRES_PASSWORD` on first start) | Fix `.env`; or reset local data with `docker compose down -v` then `up -d` |
+| Log `InvalidCatalogNameError` (database does not exist) | `POSTGRES_DB` changed after the volume was created | Use the original name or `docker compose down -v` |
+| Test DB missing (`..._test does not exist`) | Volume created before the init script existed | `docker compose exec postgres createdb -U dsh_app dsh_ai_brain_test` |
+| Readiness `qdrant: down`, log `UnexpectedResponse` / 401 | `QDRANT_API_KEY` in `.env` differs from the running container's key | `docker compose up -d --force-recreate qdrant` after editing `.env` |
+| Readiness `error: "timeout"` | Service overloaded or starting up | Wait for `healthy` in `docker compose ps`; raise `READINESS_CHECK_TIMEOUT_SECONDS` if needed |
+| Connection to `localhost` slow on Windows | `localhost` tries IPv6 first | Use `127.0.0.1` in `DATABASE_URL` and `QDRANT_URL` (the defaults) |
+| `alembic` → `ConnectionRefusedError` | Database not running | `docker compose up -d`; `alembic upgrade head --sql` works without a database |
+
+Turn on detail temporarily with `LOG_LEVEL=DEBUG`: readiness failures then log full tracebacks
+(secrets are still redacted).

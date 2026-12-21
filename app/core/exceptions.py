@@ -27,10 +27,17 @@ class AppError(Exception):
     code: str = "bad_request"
     message: str = "The request could not be processed."
 
-    def __init__(self, message: str | None = None, *, details: list[dict[str, Any]] | None = None):
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message or self.message)
         self.message = message or self.message
         self.details = details
+        self.headers = headers
 
 
 class NotFoundError(AppError):
@@ -57,7 +64,33 @@ class ConflictError(AppError):
     message = "The request conflicts with the current state of the resource."
 
 
-def _error_response(
+class InvalidInputError(AppError):
+    """Input that is well-formed but breaks a business rule (e.g. a weak password)."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "validation_error"
+    message = "The request is invalid."
+
+    def __init__(self, field: str, message: str):
+        super().__init__(details=[{"field": field, "message": message}])
+
+
+class RateLimitedError(AppError):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "rate_limited"
+    message = "Too many attempts. Please wait and try again."
+
+    def __init__(self, retry_after_seconds: int, message: str | None = None):
+        super().__init__(message, headers={"Retry-After": str(max(1, retry_after_seconds))})
+
+
+class ServiceUnavailableError(AppError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "service_unavailable"
+    message = "A required service is temporarily unavailable. Please try again shortly."
+
+
+def error_response(
     status_code: int,
     code: str,
     message: str,
@@ -72,8 +105,10 @@ def _error_response(
 
 async def _handle_app_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)
-    headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else None
-    return _error_response(exc.status_code, exc.code, exc.message, exc.details, headers)
+    headers = dict(exc.headers or {})
+    if isinstance(exc, AuthenticationError):
+        headers.setdefault("WWW-Authenticate", "Bearer")
+    return error_response(exc.status_code, exc.code, exc.message, exc.details, headers or None)
 
 
 async def _handle_validation_error(_: Request, exc: Exception) -> JSONResponse:
@@ -83,7 +118,7 @@ async def _handle_validation_error(_: Request, exc: Exception) -> JSONResponse:
         {"field": ".".join(str(part) for part in err.get("loc", ())), "message": err.get("msg", "")}
         for err in exc.errors()
     ]
-    return _error_response(
+    return error_response(
         status.HTTP_422_UNPROCESSABLE_CONTENT, "validation_error", "The request is invalid.", details
     )
 
@@ -92,7 +127,7 @@ async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)
     codes = {404: "not_found", 405: "method_not_allowed", 401: "not_authenticated", 403: "permission_denied"}
     message = exc.detail if isinstance(exc.detail, str) else "Request failed."
-    return _error_response(
+    return error_response(
         exc.status_code, codes.get(exc.status_code, "http_error"), message, headers=exc.headers
     )
 
@@ -100,7 +135,7 @@ async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:
 def internal_error_response(exc: Exception) -> JSONResponse:
     """Log the real error, return a generic 500. Used by the request middleware."""
     logger.error("Unhandled error", exc_info=exc)
-    return _error_response(
+    return error_response(
         status.HTTP_500_INTERNAL_SERVER_ERROR, "internal_error", "An unexpected error occurred."
     )
 

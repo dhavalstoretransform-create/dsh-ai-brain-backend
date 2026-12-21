@@ -1,45 +1,78 @@
-"""Shared FastAPI dependencies: settings, database session, auth and RBAC."""
+"""Shared FastAPI dependencies: settings, database session, client info, authentication, RBAC.
 
-from collections.abc import Callable
+Authorization is always decided here, on the server, from database state:
+* ``get_current_user`` validates the access token, then loads the user, their roles and
+  permissions, and checks that the token's session (refresh-token family) is still active.
+  Deactivation, logout and role changes therefore apply on the very next request.
+* ``require_permission(...)`` is the normal way to protect an endpoint. ``require_role``
+  exists for rare cases; prefer permissions so roles stay data, not code.
+"""
+
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, get_settings
+from app.core.client import ClientInfo
+from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, PermissionDeniedError
-from app.core.security import decode_token
+from app.core.security import decode_access_token
 from app.database.session import get_db_session
-from app.modules.authentication.schemas import Principal, Role
+from app.modules.authentication.principal import AuthenticatedUser
+from app.modules.users.service import load_principal
 
-SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+def get_app_settings(request: Request) -> Settings:
+    """The settings the running app was created with (tests can pass their own)."""
+    return request.app.state.settings
+
+
+SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+ClientDep = Annotated[ClientInfo, Depends(ClientInfo.from_request)]
 
 _bearer = HTTPBearer(auto_error=False)
 
 
-def get_current_principal(
+async def get_current_user(
     settings: SettingsDep,
+    session: DbSession,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-) -> Principal:
+) -> AuthenticatedUser:
     if credentials is None:
         raise AuthenticationError()
-    claims = decode_token(settings, credentials.credentials, expected_type="access")
-    known_roles = {role.value for role in Role}
-    roles = frozenset(Role(r) for r in claims.get("roles", []) if r in known_roles)
-    return Principal(subject=str(claims["sub"]), roles=roles)
+    claims = decode_access_token(settings, credentials.credentials)
+    user = await load_principal(session, claims.user_id, claims.session_id)
+    if user is None:  # unknown, deactivated, or session revoked/expired
+        raise AuthenticationError("Invalid or expired token.")
+    return user
 
 
-CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
+# Alias with the intent spelled out, for router-level ``dependencies=[Depends(...)]``.
+require_authenticated_user = get_current_user
+
+CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
-def require_roles(*roles: Role) -> Callable[[Principal], Principal]:
-    """Dependency factory: ``Depends(require_roles(Role.ADMIN))``."""
+def require_permission(*codes: str) -> Callable[[AuthenticatedUser], Awaitable[AuthenticatedUser]]:
+    """Dependency factory: the caller must hold every listed permission."""
 
-    def _check(principal: CurrentPrincipal) -> Principal:
-        if not principal.has_any_role(*roles):
+    async def _check(user: CurrentUser) -> AuthenticatedUser:
+        if not user.has_permission(*codes):
             raise PermissionDeniedError()
-        return principal
+        return user
+
+    return _check
+
+
+def require_role(*names: str) -> Callable[[AuthenticatedUser], Awaitable[AuthenticatedUser]]:
+    """Dependency factory: the caller must hold at least one listed role."""
+
+    async def _check(user: CurrentUser) -> AuthenticatedUser:
+        if not user.has_role(*names):
+            raise PermissionDeniedError()
+        return user
 
     return _check

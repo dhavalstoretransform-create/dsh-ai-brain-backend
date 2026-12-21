@@ -59,15 +59,36 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
-def configure_logging(level: str, *, json_output: bool) -> None:
+class TextFormatter(logging.Formatter):
+    def __init__(self) -> None:
+        super().__init__("%(asctime)s %(levelname)-8s [%(request_id)s] %(name)s: %(message)s")
+
+
+class SecretScrubbingFormatter(logging.Formatter):
+    """Wraps a formatter and replaces known secret values anywhere in the final output.
+
+    Last line of defence: catches secrets embedded in exception messages, tracebacks or
+    third-party log lines (e.g. a connection error that quotes a DSN).
+    """
+
+    def __init__(self, inner: logging.Formatter, secrets: list[str]) -> None:
+        super().__init__()
+        self._inner = inner
+        # Longest first so a secret that contains another is replaced whole.
+        self._secrets = sorted(set(secrets), key=len, reverse=True)
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = self._inner.format(record)
+        for secret in self._secrets:
+            text = text.replace(secret, _REDACTED)
+        return text
+
+
+def configure_logging(level: str, *, json_output: bool, secrets: list[str] | None = None) -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.addFilter(RequestIdFilter())
-    if json_output:
-        handler.setFormatter(JsonFormatter())
-    else:
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)-8s [%(request_id)s] %(name)s: %(message)s")
-        )
+    inner: logging.Formatter = JsonFormatter() if json_output else TextFormatter()
+    handler.setFormatter(SecretScrubbingFormatter(inner, secrets or []))
 
     root = logging.getLogger()
     root.handlers = [handler]

@@ -1,9 +1,11 @@
 """Import every module's ORM models so ``Base.metadata`` is complete.
 
-Alembic imports this file. When a module gains a ``models.py``, add one import
-line here, e.g. ``from app.modules.authentication import models as _auth_models``.
+Alembic imports this file. When a module gains a ``models.py``, add one import line here.
 """
 
 from app.database.base import Base
+from app.modules.audit import models as _audit_models  # noqa: F401
+from app.modules.authentication import models as _authentication_models  # noqa: F401
+from app.modules.users import models as _users_models  # noqa: F401
 
 __all__ = ["Base"]

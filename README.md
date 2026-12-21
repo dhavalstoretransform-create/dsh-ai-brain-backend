@@ -8,7 +8,7 @@ The frontend is a separate repository (`DSH-AI-BRAIN-FRONTEND`) and talks to thi
 ## Requirements
 
 * Python 3.12+ (developed on 3.15)
-* PostgreSQL 16+ and Qdrant: not needed yet; the API starts without them
+* Docker Desktop (WSL 2 engine) for PostgreSQL 18 and Qdrant via `docker compose`
 
 ## Setup (Windows PowerShell)
 
@@ -21,19 +21,30 @@ Copy-Item .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
+Also set `POSTGRES_PASSWORD` and `QDRANT_API_KEY` (and the same password inside `DATABASE_URL`).
+See [docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md).
+
 ## Run
 
 ```powershell
+docker compose up -d                      # local PostgreSQL (127.0.0.1:5433) + Qdrant (127.0.0.1:6333)
+alembic upgrade head                      # applies migrations to the database in DATABASE_URL
+python -m scripts.create_super_admin      # once per database: the first administrator
 uvicorn app.main:app --reload --port 8000
+docker compose down                       # when finished (data is kept)
 ```
 
-* Health: <http://localhost:8000/api/v1/health>
+`DATABASE_URL` may point to local Docker PostgreSQL or to Neon; tests always use the local
+`*_test` database. Migrations never run automatically at startup.
+
+* Liveness: <http://localhost:8000/api/v1/health>
+* Readiness (PostgreSQL + Qdrant): <http://localhost:8000/api/v1/health/readiness>
 * API docs (non-production): <http://localhost:8000/docs>
 
 ## Test and lint
 
 ```powershell
-pytest
+pytest                                    # container-dependent tests skip if services are down
 ruff check .
 ruff format --check .
 ```
@@ -41,9 +52,13 @@ ruff format --check .
 ## Database migrations
 
 ```powershell
-alembic revision --autogenerate -m "describe change"   # after adding/changing models
-alembic upgrade head
+alembic current                                       # what the database is at
+alembic upgrade head --sql                            # preview the SQL without running it
+alembic upgrade head                                  # apply
+alembic revision --autogenerate -m "describe change"  # after changing models; review the file
 ```
+
+Current revisions: `0001_auth_schema` (8 auth tables) and `0002_seed_roles_permissions` (5 roles, 10 permissions).
 
 ## Configuration
 
@@ -53,6 +68,13 @@ All settings are environment variables. See [.env.example](.env.example); valida
 ## Documentation
 
 * [Backend architecture](docs/BACKEND_ARCHITECTURE.md)
+* [Database architecture](docs/DATABASE_ARCHITECTURE.md)
+* [Infrastructure](docs/INFRASTRUCTURE.md)
+* [Local development](docs/LOCAL_DEVELOPMENT.md)
 * [API communication](docs/API_COMMUNICATION.md)
+* [Authentication architecture](docs/AUTHENTICATION_ARCHITECTURE.md)
+* [Authorization and RBAC](docs/AUTHORIZATION_AND_RBAC.md)
+* [Session management](docs/SESSION_MANAGEMENT.md)
+* [Authentication API](docs/API_AUTHENTICATION.md)
 * [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 * [Development guidelines](docs/DEVELOPMENT_GUIDELINES.md)

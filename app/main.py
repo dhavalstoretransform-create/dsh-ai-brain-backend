@@ -7,12 +7,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.csrf import CSRF_HEADER
+from app.api.v1.endpoints.health import check_dependencies
 from app.api.v1.router import api_router
 from app.core.config import Environment, Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, register_middleware
-from app.database.session import dispose_engine
+from app.database.errors import register_database_exception_handlers
+from app.database.session import Database
+from app.integrations.qdrant.client import QdrantConnection
 
 logger = logging.getLogger(__name__)
 
@@ -21,14 +25,36 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     logger.info("Starting %s %s (%s)", settings.APP_NAME, settings.APP_VERSION, settings.APP_ENV.value)
-    yield
-    await dispose_engine()
-    logger.info("Shutdown complete")
+
+    database = Database(settings)
+    qdrant = QdrantConnection(settings)
+    app.state.database = database
+    app.state.qdrant = qdrant
+
+    # Non-fatal: the API starts even if a dependency is down; /health/readiness reports it.
+    report = await check_dependencies(database, qdrant, settings.READINESS_CHECK_TIMEOUT_SECONDS)
+    for name, check in report.checks.items():
+        log = logger.info if check.status == "up" else logger.warning
+        log("Startup check: %s is %s", name, check.status)
+
+    try:
+        yield
+    finally:
+        for name, close in (("qdrant", qdrant.close), ("postgres", database.dispose)):
+            try:
+                await close()
+            except Exception as exc:  # noqa: BLE001 - shutdown must continue for the other resource
+                logger.warning("Error while closing %s: %s", name, type(exc).__name__)
+        logger.info("Shutdown complete")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    configure_logging(settings.LOG_LEVEL, json_output=settings.APP_ENV is not Environment.DEVELOPMENT)
+    configure_logging(
+        settings.LOG_LEVEL,
+        json_output=settings.APP_ENV is not Environment.DEVELOPMENT,
+        secrets=settings.sensitive_values(),
+    )
 
     docs_enabled = not settings.is_production
     app = FastAPI(
@@ -49,11 +75,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
+        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER, CSRF_HEADER],
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )
     register_exception_handlers(app)
+    register_database_exception_handlers(app)
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
     return app
 

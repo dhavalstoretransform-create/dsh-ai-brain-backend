@@ -7,7 +7,8 @@ fails fast on missing or unsafe configuration instead of failing at runtime.
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
+from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -45,10 +46,20 @@ class Settings(BaseSettings):
 
     # --- Database ------------------------------------------------------------
     DATABASE_URL: SecretStr
+    DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DATABASE_POOL_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0, le=60)
+    DATABASE_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60)
+    DATABASE_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0, le=60)
+    DATABASE_STATEMENT_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
 
     # --- Vector store --------------------------------------------------------
-    QDRANT_URL: str | None = None
+    QDRANT_URL: str
     QDRANT_API_KEY: SecretStr | None = None
+    QDRANT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)
+
+    # --- Health checks -------------------------------------------------------
+    READINESS_CHECK_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0, le=30)
 
     # --- LLM / embeddings ----------------------------------------------------
     LLM_PROVIDER: str | None = None
@@ -62,9 +73,28 @@ class Settings(BaseSettings):
 
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
-    JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0, le=60)
-    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0, le=30)
+    JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
+    JWT_ISSUER: str = "dsh-ai-brain"
+    JWT_AUDIENCE: str = "dsh-ai-brain-api"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=15)
+    # Each refresh token lives this long; every refresh issues a new one (rotation).
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=30)
+    # Absolute cap on a login session, however often it is refreshed.
+    SESSION_MAX_LIFETIME_DAYS: int = Field(default=30, ge=1, le=90)
+    PASSWORD_MIN_LENGTH: int = Field(default=12, ge=8, le=64)
+
+    # --- Refresh cookie ------------------------------------------------------
+    REFRESH_COOKIE_NAME: str = "dsh_refresh"
+    # Must be true outside local development (enforced for staging and production).
+    COOKIE_SECURE: bool = True
+    COOKIE_SAMESITE: Literal["strict", "lax"] = "strict"
+    # Leave empty to bind the cookie to the API host only (recommended).
+    COOKIE_DOMAIN: str | None = None
+
+    # --- Login rate limiting (stored in PostgreSQL: works across instances) ---
+    LOGIN_FAILURE_WINDOW_SECONDS: int = Field(default=900, ge=60, le=86_400)
+    LOGIN_MAX_FAILURES_PER_EMAIL: int = Field(default=5, ge=1, le=100)
+    LOGIN_MAX_FAILURES_PER_IP: int = Field(default=30, ge=1, le=10_000)
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -93,6 +123,24 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must use the postgresql+asyncpg:// scheme")
         return value
 
+    @field_validator("QDRANT_URL")
+    @classmethod
+    def _check_qdrant_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("QDRANT_URL must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("QDRANT_API_KEY", "LLM_API_KEY", mode="before")
+    @classmethod
+    def _empty_secret_is_none(cls, value: object) -> object:
+        # An empty "QDRANT_API_KEY=" line in .env means "not set", not an empty key.
+        return None if value == "" else value
+
+    @field_validator("COOKIE_DOMAIN", mode="before")
+    @classmethod
+    def _empty_domain_is_none(cls, value: object) -> object:
+        return None if value == "" else value
+
     @field_validator("SECRET_KEY")
     @classmethod
     def _check_secret_key(cls, value: SecretStr) -> SecretStr:
@@ -103,16 +151,33 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_production_safety(self) -> Self:
+        if self.SESSION_MAX_LIFETIME_DAYS < self.REFRESH_TOKEN_EXPIRE_DAYS:
+            raise ValueError("SESSION_MAX_LIFETIME_DAYS must be at least REFRESH_TOKEN_EXPIRE_DAYS")
+        if self.APP_ENV in {Environment.STAGING, Environment.PRODUCTION} and not self.COOKIE_SECURE:
+            raise ValueError("COOKIE_SECURE must be true in staging and production")
         if self.APP_ENV is Environment.PRODUCTION:
             if self.APP_DEBUG:
                 raise ValueError("APP_DEBUG must be false in production")
             if "*" in self.CORS_ORIGINS:
                 raise ValueError("Wildcard CORS origins are not allowed in production")
+            if self.QDRANT_API_KEY is None:
+                raise ValueError("QDRANT_API_KEY is required in production")
         return self
 
     @property
     def is_production(self) -> bool:
         return self.APP_ENV is Environment.PRODUCTION
+
+    def sensitive_values(self) -> list[str]:
+        """Raw secret strings that must never appear in log output."""
+        values = [self.SECRET_KEY.get_secret_value()]
+        db_password = urlsplit(self.DATABASE_URL.get_secret_value()).password
+        if db_password:
+            values += [db_password, unquote(db_password)]
+        for secret in (self.QDRANT_API_KEY, self.LLM_API_KEY):
+            if secret is not None:
+                values.append(secret.get_secret_value())
+        return [v for v in values if len(v) >= 4]
 
 
 @lru_cache

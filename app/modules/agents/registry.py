@@ -9,7 +9,6 @@ every retrieval or tool call.
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.exceptions import NotFoundError, PermissionDeniedError
-from app.modules.authentication.schemas import Role
 
 
 class AgentConfig(BaseModel):
@@ -20,7 +19,8 @@ class AgentConfig(BaseModel):
     instructions: str
     knowledge_collections: frozenset[str] = frozenset()
     allowed_tools: frozenset[str] = frozenset()
-    allowed_roles: frozenset[Role] = frozenset({Role.ADMIN})
+    # Role names (stored in PostgreSQL, see app.modules.users). Empty = nobody (deny by default).
+    allowed_roles: frozenset[str] = frozenset()
     enabled: bool = True
 
 
@@ -39,7 +39,7 @@ class AgentRegistry:
             raise NotFoundError("Agent not found.")
         return agent
 
-    def list_for_roles(self, roles: frozenset[Role]) -> list[AgentConfig]:
+    def list_for_roles(self, roles: frozenset[str]) -> list[AgentConfig]:
         return [a for a in self._agents.values() if a.enabled and a.allowed_roles & roles]
 
     @staticmethod
