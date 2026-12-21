@@ -70,6 +70,10 @@ class Settings(BaseSettings):
 
     # --- Storage -------------------------------------------------------------
     STORAGE_PROVIDER: str = "local"
+    # Local provider only: private directory outside any web root (``/storage/`` is git-ignored).
+    STORAGE_LOCAL_ROOT: str = "storage"
+    # Knowledge document uploads (Stage 3.3). Streamed to a private temp file, never held in memory.
+    UPLOAD_MAX_BYTES: int = Field(default=25 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
 
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr

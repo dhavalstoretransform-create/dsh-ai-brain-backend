@@ -9,9 +9,10 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.modules.knowledge.constants import (
+    DocumentType,
     IngestionMethod,
     ReferencePlatform,
     ReferenceType,
@@ -185,3 +186,140 @@ class ReferencePage(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+# --- Documents (Stage 3.3) ----------------------------------------------------------------------
+
+DocumentTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+Language = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+]
+ChangeSummary = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_REASON_LENGTH)]
+
+
+class DocumentCreate(_Request):
+    source_id: uuid.UUID
+    title: DocumentTitle
+    document_type: DocumentType
+    external_id: ExternalId | None = None
+    canonical_url: Url | None = None
+    language: Language = "en"
+    sensitivity_level: SensitivityLevel = SensitivityLevel.INTERNAL
+    published_at: AwareDatetime | None = None
+    parent_document_id: uuid.UUID | None = None
+    owner_user_id: uuid.UUID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("metadata")
+    @classmethod
+    def check_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _check_metadata(value)
+
+
+class DocumentUpdate(_Request):
+    """Descriptive metadata only. ``source_id``, ``status``, versions and timestamps are protected."""
+
+    title: DocumentTitle | None = None
+    document_type: DocumentType | None = None
+    external_id: ExternalId | None = None
+    canonical_url: Url | None = None
+    language: Language | None = None
+    sensitivity_level: SensitivityLevel | None = None
+    published_at: AwareDatetime | None = None
+    owner_user_id: uuid.UUID | None = None
+    metadata: dict[str, Any] | None = None  # replaces the whole object
+
+    @field_validator("metadata")
+    @classmethod
+    def check_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _check_metadata(value)
+
+
+class DocumentSummary(BaseModel):
+    id: uuid.UUID
+    source_id: uuid.UUID
+    title: str
+    document_type: str
+    status: str
+    sensitivity_level: str
+    current_version_id: uuid.UUID | None
+    external_id: str | None
+    canonical_url: str | None
+    updated_at: datetime
+
+
+class DocumentDetail(DocumentSummary):
+    parent_document_id: uuid.UUID | None
+    language: str
+    published_at: datetime | None
+    archived_at: datetime | None
+    owner_user_id: uuid.UUID | None
+    created_by_id: uuid.UUID | None
+    updated_by_id: uuid.UUID | None
+    metadata: dict[str, Any]
+    created_at: datetime
+
+
+class DocumentPage(BaseModel):
+    items: list[DocumentSummary]
+    total: int
+    page: int
+    page_size: int
+
+
+DocumentSort = Literal["created_at", "updated_at", "title"]
+
+
+class VersionResponse(BaseModel):
+    """A stored version. Storage provider and object key are internal and never returned."""
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    version_number: int
+    status: str
+    approval_status: str
+    content_hash: str
+    has_file: bool
+    mime_type: str | None
+    file_size_bytes: int | None
+    original_filename: str | None
+    change_summary: str
+    scan_status: str
+    warnings: list[str]
+    created_by_id: uuid.UUID | None
+    created_at: datetime
+    approved_at: datetime | None
+    approved_by_id: uuid.UUID | None
+    activated_at: datetime | None
+    superseded_at: datetime | None
+    archived_at: datetime | None
+
+
+class VersionPage(BaseModel):
+    items: list[VersionResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class UploadResponse(BaseModel):
+    version: VersionResponse
+    # Other documents that already hold identical bytes. Reported, never merged automatically.
+    same_content_document_ids: list[uuid.UUID]
+
+
+class VersionSubmit(_Request):
+    comment: Reason = ""
+
+
+class VersionDecision(_Request):
+    decision: Literal["approved", "rejected", "changes_requested"]
+    comment: Reason = ""
+
+
+class ApprovalEntry(BaseModel):
+    id: uuid.UUID
+    status: str
+    actor_id: uuid.UUID | None
+    comment: str
+    created_at: datetime

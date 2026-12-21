@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import auth, health, knowledge_sources, users
+from app.api.v1.endpoints import auth, health, knowledge_documents, knowledge_sources, users
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -8,3 +8,4 @@ api_router.include_router(auth.router)
 api_router.include_router(users.users_router)
 api_router.include_router(users.roles_router)
 api_router.include_router(knowledge_sources.router)
+api_router.include_router(knowledge_documents.router)
