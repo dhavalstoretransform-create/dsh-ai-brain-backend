@@ -58,7 +58,9 @@ alembic upgrade head                                  # apply
 alembic revision --autogenerate -m "describe change"  # after changing models; review the file
 ```
 
-Current revisions: `0001_auth_schema` (8 auth tables) and `0002_seed_roles_permissions` (5 roles, 10 permissions).
+Current revisions: `0001_auth_schema` (8 auth tables), `0002_seed_roles_permissions` (5 roles, 10 permissions),
+`0003_kms_schema` (13 knowledge-management tables) and `0004_kms_seed` (`knowledge.approve`, 5 inactive
+agents, 10 sources pending review). See [docs/stage-3/KMS_MIGRATION_GUIDE.md](docs/stage-3/KMS_MIGRATION_GUIDE.md).
 
 ## Configuration
 
@@ -78,3 +80,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * [Authentication API](docs/API_AUTHENTICATION.md)
 * [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 * [Development guidelines](docs/DEVELOPMENT_GUIDELINES.md)
+* Stage 3.1 knowledge management: [audit](docs/stage-3/KMS_DATABASE_AUDIT.md), [design](docs/stage-3/KMS_DATABASE_DESIGN.md), [ERD](docs/stage-3/KMS_ERD.md), [security and access control](docs/stage-3/KMS_SECURITY_AND_ACCESS_CONTROL.md), [migration guide](docs/stage-3/KMS_MIGRATION_GUIDE.md)

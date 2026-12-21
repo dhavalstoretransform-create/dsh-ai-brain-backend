@@ -15,7 +15,7 @@ users ──< user_roles >── roles ──< role_permissions >── permissi
   (the one exception is the last-super-admin guard).
 * Permission codes live in `app/modules/users/permissions.py` (`Permissions` enum).
 
-## Initial roles (seed migration `0002_seed_roles_permissions`)
+## Initial roles (seed migrations `0002_seed_roles_permissions` and `0004_kms_seed`)
 
 | Permission | super_admin | owner | admin | coach | member |
 |---|:-:|:-:|:-:|:-:|:-:|
@@ -27,8 +27,12 @@ users ──< user_roles >── roles ──< role_permissions >── permissi
 | `roles.manage` | ✓ | ✓ | | | |
 | `knowledge.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `knowledge.manage` | ✓ | ✓ | ✓ | | |
+| `knowledge.approve` | ✓ | ✓ | | | |
 | `agents.manage` | ✓ | ✓ | ✓ | | |
 | `system.manage` | ✓ | | | | |
+
+`knowledge.approve` (Stage 3.1) separates approving and activating knowledge content from
+registering it. See [stage-3/KMS_SECURITY_AND_ACCESS_CONTROL.md](stage-3/KMS_SECURITY_AND_ACCESS_CONTROL.md).
 
 **Owner is not "see everything".** No permission grants access to private member or coaching
 records. When those records arrive, each will be protected by a resource-level check (for example

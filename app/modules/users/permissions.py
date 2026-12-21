@@ -2,7 +2,8 @@
 
 Application code checks permission codes (``require_permission(Permissions.USERS_READ)``),
 never role names. Which roles hold which permissions is data in PostgreSQL; the mapping
-below is only the initial seed (``alembic/versions/*_seed_roles_and_permissions.py``).
+below is only the initial seed (migrations ``0002_seed_roles_permissions`` and, for
+``knowledge.approve``, ``0004_kms_seed``).
 
 Owner deliberately does not hold every permission: private member and coaching records
 (later stages) are protected by resource-level checks, not by a global "see everything" role.
@@ -20,6 +21,7 @@ class Permissions(StrEnum):
     ROLES_MANAGE = "roles.manage"
     KNOWLEDGE_READ = "knowledge.read"
     KNOWLEDGE_MANAGE = "knowledge.manage"
+    KNOWLEDGE_APPROVE = "knowledge.approve"
     AGENTS_MANAGE = "agents.manage"
     SYSTEM_MANAGE = "system.manage"
 
@@ -33,6 +35,7 @@ PERMISSION_DESCRIPTIONS: dict[Permissions, str] = {
     Permissions.ROLES_MANAGE: "Change which permissions a role grants",
     Permissions.KNOWLEDGE_READ: "Use the knowledge base",
     Permissions.KNOWLEDGE_MANAGE: "Add and manage knowledge sources",
+    Permissions.KNOWLEDGE_APPROVE: "Approve, reject and activate knowledge content",
     Permissions.AGENTS_MANAGE: "Configure AI agents",
     Permissions.SYSTEM_MANAGE: "Manage system-level settings",
 }
@@ -59,6 +62,7 @@ INITIAL_ROLES: dict[str, tuple[str, frozenset[Permissions]]] = {
             Permissions.ROLES_MANAGE,
             Permissions.KNOWLEDGE_READ,
             Permissions.KNOWLEDGE_MANAGE,
+            Permissions.KNOWLEDGE_APPROVE,
             Permissions.AGENTS_MANAGE,
         },
     ),
