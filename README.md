@@ -81,3 +81,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 * [Development guidelines](docs/DEVELOPMENT_GUIDELINES.md)
 * Stage 3.1 knowledge management: [audit](docs/stage-3/KMS_DATABASE_AUDIT.md), [design](docs/stage-3/KMS_DATABASE_DESIGN.md), [ERD](docs/stage-3/KMS_ERD.md), [security and access control](docs/stage-3/KMS_SECURITY_AND_ACCESS_CONTROL.md), [migration guide](docs/stage-3/KMS_MIGRATION_GUIDE.md)
+* Stage 3.2 knowledge sources: [source registration API](docs/stage-3/STAGE_3_2_SOURCE_REGISTRATION_API.md)

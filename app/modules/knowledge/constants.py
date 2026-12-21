@@ -41,6 +41,23 @@ class SourceStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+# Source lifecycle (Stage 3.2). Changing status needs ``knowledge.approve``; registration never
+# approves or activates. Only an ``active`` source is ever retrievable by agents.
+SOURCE_TRANSITIONS: dict[SourceStatus, frozenset[SourceStatus]] = {
+    SourceStatus.PENDING_REVIEW: frozenset(
+        {SourceStatus.APPROVED, SourceStatus.REJECTED, SourceStatus.ARCHIVED}
+    ),
+    SourceStatus.APPROVED: frozenset({SourceStatus.ACTIVE, SourceStatus.ARCHIVED}),
+    SourceStatus.REJECTED: frozenset({SourceStatus.PENDING_REVIEW, SourceStatus.ARCHIVED}),
+    SourceStatus.ACTIVE: frozenset({SourceStatus.PAUSED, SourceStatus.ARCHIVED}),
+    SourceStatus.PAUSED: frozenset({SourceStatus.ACTIVE, SourceStatus.ARCHIVED}),
+    SourceStatus.ARCHIVED: frozenset(),
+}
+
+# Statuses in which a change to a review-relevant field sends the source back to review.
+REVIEWED_SOURCE_STATUSES = frozenset({SourceStatus.APPROVED, SourceStatus.ACTIVE, SourceStatus.PAUSED})
+
+
 class TrustLevel(StrEnum):
     OFFICIAL = "official"  # owned and published by the business
     DISTRIBUTION = "distribution"  # the hosting/distribution provider used by the business
