@@ -83,3 +83,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * Stage 3.1 knowledge management: [audit](docs/stage-3/KMS_DATABASE_AUDIT.md), [design](docs/stage-3/KMS_DATABASE_DESIGN.md), [ERD](docs/stage-3/KMS_ERD.md), [security and access control](docs/stage-3/KMS_SECURITY_AND_ACCESS_CONTROL.md), [migration guide](docs/stage-3/KMS_MIGRATION_GUIDE.md)
 * Stage 3.2 knowledge sources: [source registration API](docs/stage-3/STAGE_3_2_SOURCE_REGISTRATION_API.md)
 * Stage 3.3 knowledge documents: [document registration and upload](docs/stage-3/STAGE_3_3_DOCUMENT_REGISTRATION_UPLOAD.md)
+* Stage 3.4 website crawling: [website source crawling foundation](docs/stage-3/STAGE_3_4_WEBSITE_CRAWLING_FOUNDATION.md) (worker: `python -m app.workers.crawler`)

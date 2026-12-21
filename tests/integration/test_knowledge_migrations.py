@@ -1,4 +1,5 @@
-"""KMS migrations 0003/0004: upgrade, downgrade, seed idempotence, Stage 2 compatibility.
+"""KMS migrations 0003/0004 (and 0005 crawl tables): upgrade, downgrade, seed idempotence,
+Stage 2 compatibility.
 
 Runs only against the local *_test database (guarded in tests/conftest.py). Downgrades here
 are destructive by nature and must never be run against Neon or production.
@@ -31,6 +32,14 @@ STAGE2_TABLES = {
     "audit_logs",
 }
 KMS_TABLE_SET = {t.strip() for t in KMS_TABLES.split(",")}
+CRAWL_TABLES = {
+    "website_crawl_configs",
+    "website_crawl_jobs",
+    "website_crawl_job_events",
+    "website_crawl_pages",
+}
+HEAD = "0005_website_crawling"
+SEED = "0004_kms_seed"
 
 
 def _config() -> Config:
@@ -74,8 +83,8 @@ def clean_head(settings: Settings, migrated_database: None) -> Iterator[Settings
 
 def test_head_has_all_tables_and_conservative_seed(clean_head: Settings) -> None:
     s = clean_head
-    assert _revision(s) == "0004_kms_seed"
-    assert STAGE2_TABLES | KMS_TABLE_SET <= _tables(s)
+    assert _revision(s) == HEAD
+    assert STAGE2_TABLES | KMS_TABLE_SET | CRAWL_TABLES <= _tables(s)
 
     sources = _query(s, "SELECT slug, status, canonical_source_id IS NOT NULL FROM knowledge_sources")
     assert len(sources) == 10
@@ -103,7 +112,8 @@ def test_seed_is_idempotent(clean_head: Settings) -> None:
     counts += "(SELECT count(*) FROM permissions), (SELECT count(*) FROM role_permissions)"
     before = _query(s, counts)
     command.stamp(_config(), "0003_kms_schema")  # pretend the seed never ran, rows still present
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), SEED)  # re-run only the seed (later tables already exist)
+    command.stamp(_config(), "head")
     assert _query(s, counts) == before
 
 
@@ -111,7 +121,8 @@ def test_seed_does_not_overwrite_existing_rows(clean_head: Settings) -> None:
     s = clean_head
     _query(s, "UPDATE knowledge_agents SET name = 'Renamed by owner' WHERE agent_code = 'OWNER'")
     command.stamp(_config(), "0003_kms_schema")
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), SEED)
+    command.stamp(_config(), "head")
     assert _query(s, "SELECT name FROM knowledge_agents WHERE agent_code = 'OWNER'") == [
         ("Renamed by owner",)
     ]
@@ -131,7 +142,7 @@ def test_downgrade_to_stage2_keeps_stage2_data_and_upgrade_restores(clean_head: 
         command.downgrade(_config(), "0002_seed_roles_permissions")
         assert _revision(s) == "0002_seed_roles_permissions"
         tables = _tables(s)
-        assert not (KMS_TABLE_SET & tables)
+        assert not ((KMS_TABLE_SET | CRAWL_TABLES) & tables)
         assert STAGE2_TABLES <= tables
         assert _query(s, "SELECT count(*) FROM users WHERE id = :id", id=user_id) == [(1,)]
         assert _query(s, "SELECT count(*) FROM permissions") == [(10,)]  # knowledge.approve removed
@@ -139,7 +150,8 @@ def test_downgrade_to_stage2_keeps_stage2_data_and_upgrade_restores(clean_head: 
         assert functions == [(0,)]
 
         command.upgrade(_config(), "head")
-        assert _revision(s) == "0004_kms_seed"
+        assert _revision(s) == HEAD
+        assert CRAWL_TABLES <= _tables(s)
         assert _query(s, "SELECT count(*) FROM permissions") == [(11,)]
         assert _query(s, "SELECT count(*) FROM users WHERE id = :id", id=user_id) == [(1,)]
     finally:
@@ -156,6 +168,7 @@ def test_seed_downgrade_refuses_to_drop_owner_configured_access_rules(clean_head
     )
     with pytest.raises(RuntimeError, match="access rule"):
         command.downgrade(_config(), "0003_kms_schema")
-    assert _revision(s) == "0004_kms_seed"
+    assert _revision(s) == HEAD  # the whole downgrade (0005 included) was rolled back
+    assert CRAWL_TABLES <= _tables(s)
     assert _query(s, "SELECT count(*) FROM knowledge_agent_access") == [(1,)]
     _query(s, "DELETE FROM knowledge_agent_access")

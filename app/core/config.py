@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     # Knowledge document uploads (Stage 3.3). Streamed to a private temp file, never held in memory.
     UPLOAD_MAX_BYTES: int = Field(default=25 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
 
+    # --- Website crawler worker (Stage 3.4, ``python -m app.workers.crawler``) --
+    # Lease a worker holds on a running job; extended at every page. A crashed worker's job is
+    # taken over by another worker once the lease expires.
+    CRAWLER_LEASE_SECONDS: int = Field(default=120, ge=30, le=3600)
+    CRAWLER_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
+
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
