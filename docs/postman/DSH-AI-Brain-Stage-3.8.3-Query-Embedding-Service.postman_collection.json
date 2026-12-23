@@ -1,0 +1,1645 @@
+{
+  "info": {
+    "_postman_id": "219511a6-0f15-5744-af90-aed089c91d95",
+    "name": "DSH AI Brain - Stage 3.8.3 Query Embedding Service",
+    "description": "Stage 3.8.3 over HTTP: the internal query embedding service (BAAI/bge-m3, 1024 dimensions, L2-normalised). It is a separate process that listens on 127.0.0.1 only; the main API has no new route in this stage (retrieval comes in Stage 3.8.4), so every request here goes to the service directly.\n\nBefore running:\n1. Put a token of at least 32 characters in .env as QUERY_EMBEDDING_SERVICE_TOKEN, for example from\n   .\\venv\\Scripts\\python.exe -c \"import secrets; print(secrets.token_urlsafe(48))\"\n   EMBEDDING_PROVIDER, EMBEDDING_MODEL, EMBEDDING_DIMENSIONS and EMBEDDING_MODEL_REVISION must be set as for the Stage 3.6 embedding worker.\n2. Start the service: .\\venv\\Scripts\\python.exe -m app.workers.query_embedder\n   It answers /health within a couple of seconds and is ready after about 10 s on CPU.\n3. In the collection's Variables tab, paste the same token into qe_service_token (Current value only, so it is not synced). Leave qe_base_url as http://127.0.0.1:8090/internal/v1 unless you changed QUERY_EMBEDDING_PORT.\n\nSafety: every request is read-only. The service has no database or Qdrant connection, and nothing in this collection changes documents, embeddings, agents or collections. Queries are never logged by the service.\n\nNot covered here (tested in the automated suite instead): refusal of non-loopback clients (the service cannot be reached from another address at all), 429 service_busy under load, 504 embedding_timeout, and the start-up refusals for a missing token or revision.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{qe_service_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Service status",
+      "item": [
+        {
+          "name": "Health (no token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/health",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Liveness only: 200 as soon as the process answers, even while the model is still loading.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Alive\", () => pm.expect(pm.response.json().status).to.eql(\"alive\"));",
+                  "pm.test(\"No server header\", () => pm.expect(pm.response.headers.has(\"server\")).to.eql(false));",
+                  "pm.test(\"Request id returned\", () => pm.expect(pm.response.headers.get(\"X-Request-ID\")).to.be.a(\"string\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/ready",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": "200 with status ready once the model is loaded and warmed up. While loading it answers 503 with status loading; after a failed load, 503 with status failed and an error code (e.g. revision_mismatch, model_load_failed)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 503) console.log(\"Not ready yet: \" + pm.response.text() + \". Wait about 10 s and run again.\");",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"Ready\", () => { pm.expect(r.status).to.eql(\"ready\"); pm.expect(r.error).to.eql(null); });",
+                  "pm.test(\"Expected model and dimension\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  pm.expect(r.dimension).to.eql(Number(pm.collectionVariables.get(\"expected_dimension\")));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Model information",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/model",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "model"
+              ]
+            },
+            "description": "Model identity and limits. Stores max_query_chars for the length test in folder C."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const m = pm.response.json();",
+                  "pm.test(\"Pinned model, revision and dimension\", () => {",
+                  "  pm.expect(m.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(m.model_revision).to.eql(rev);",
+                  "  pm.expect(m.dimension).to.eql(Number(pm.collectionVariables.get(\"expected_dimension\")));",
+                  "});",
+                  "pm.test(\"Same embedding settings as the document pipeline\", () => {",
+                  "  pm.expect(m.provider).to.eql(\"huggingface_local\"); pm.expect(m.normalization).to.eql(\"l2\");",
+                  "  pm.expect(m.query_normalizer_version).to.eql(\"1\"); pm.expect(m.status).to.eql(\"ready\");",
+                  "});",
+                  "pm.collectionVariables.set(\"max_query_chars\", String(m.max_query_chars));",
+                  "pm.test(\"Limits reported\", () => { pm.expect(m.max_query_chars).to.be.above(0); pm.expect(m.max_seq_length).to.be.above(0); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "A. Query embeddings",
+      "item": [
+        {
+          "name": "A1 Embed a short query",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "A normal query. Checks the full response contract and keeps the vector for A3 to A6.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"How do I book a coaching session?\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"How do I book a coaching session?\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "pm.collectionVariables.set(\"vec_booking\", JSON.stringify(r.embedding));",
+                  "pm.test(\"Character count of the normalised query\", () => pm.expect(r.query_chars).to.eql(33));",
+                  "pm.test(\"Token count reported\", () => pm.expect(r.query_tokens).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A2 Embed a longer query",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Our studio wants to understand the cancellation policy for group classes, how much notice a member must give, whether late cancellations are charged, and how refunds are handled when the instructor cancels a session at short notice.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"Our studio wants to understand the cancellation policy for group classes, how much notice a member must give, whether late cancellations are charged, and how refunds are handled when the instructor cancels a session at short notice.\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "pm.test(\"More tokens than A1\", () => pm.expect(r.query_tokens).to.be.above(20));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A3 Same query again gives the same vector",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Determinism: one model, one revision, one code path.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"How do I book a coaching session?\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"How do I book a coaching session?\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "function cosine(a, b) {",
+                  "  let d = 0, x = 0, y = 0;",
+                  "  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }",
+                  "  return d / Math.sqrt(x * y);",
+                  "}",
+                  "function stored(name) { return JSON.parse(pm.collectionVariables.get(name)); }",
+                  "pm.test(\"Identical to A1 (cosine > 0.99999)\", () => pm.expect(cosine(r.embedding, stored(\"vec_booking\"))).to.be.above(0.99999));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A4 Extra spaces and line breaks are normalised away",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Whitespace is collapsed before embedding (query normaliser version 1), so this equals A1.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"  How   do I\\n\\tbook a   coaching session?  \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"  How   do I\\n\\tbook a   coaching session?  \");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "function cosine(a, b) {",
+                  "  let d = 0, x = 0, y = 0;",
+                  "  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }",
+                  "  return d / Math.sqrt(x * y);",
+                  "}",
+                  "function stored(name) { return JSON.parse(pm.collectionVariables.get(name)); }",
+                  "pm.test(\"Counted after normalisation (33 characters)\", () => pm.expect(r.query_chars).to.eql(33));",
+                  "pm.test(\"Same vector as A1\", () => pm.expect(cosine(r.embedding, stored(\"vec_booking\"))).to.be.above(0.99999));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A5 A related query (store)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"How can I schedule an appointment with a coach?\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"How can I schedule an appointment with a coach?\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "pm.collectionVariables.set(\"vec_related\", JSON.stringify(r.embedding));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A6 An unrelated query ranks lower",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "A sanity check that the vectors carry meaning: booking vs scheduling beats booking vs tax.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"What is the corporate income tax filing deadline?\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"What is the corporate income tax filing deadline?\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "const dim = Number(pm.collectionVariables.get(\"expected_dimension\"));",
+                  "pm.test(\"Model and revision as expected\", () => {",
+                  "  pm.expect(r.model).to.eql(pm.collectionVariables.get(\"expected_model\"));",
+                  "  const rev = pm.collectionVariables.get(\"expected_revision\");",
+                  "  if (rev) pm.expect(r.model_revision).to.eql(rev);",
+                  "});",
+                  "pm.test(\"Dimension matches and the vector has that many values\", () => {",
+                  "  pm.expect(r.dimension).to.eql(dim); pm.expect(r.embedding).to.have.lengthOf(dim);",
+                  "});",
+                  "pm.test(\"Every value is a finite number\", () => {",
+                  "  pm.expect(r.embedding.every(v => typeof v === \"number\" && Number.isFinite(v))).to.eql(true);",
+                  "});",
+                  "pm.test(\"L2-normalised: length 1 within 0.001\", () => {",
+                  "  const n = Math.sqrt(r.embedding.reduce((s, v) => s + v * v, 0));",
+                  "  pm.expect(Math.abs(n - 1)).to.be.below(0.001);",
+                  "  pm.expect(r.normalized).to.eql(true); pm.expect(r.normalization).to.eql(\"l2\");",
+                  "});",
+                  "pm.test(\"Normaliser version 1 and a latency are reported\", () => {",
+                  "  pm.expect(r.query_normalizer_version).to.eql(\"1\"); pm.expect(r.latency_ms).to.be.a(\"number\");",
+                  "});",
+                  "pm.test(\"Response has no query field\", () => pm.expect(r).to.not.have.property(\"query\"));",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});",
+                  "function cosine(a, b) {",
+                  "  let d = 0, x = 0, y = 0;",
+                  "  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }",
+                  "  return d / Math.sqrt(x * y);",
+                  "}",
+                  "function stored(name) { return JSON.parse(pm.collectionVariables.get(name)); }",
+                  "const rel = cosine(stored(\"vec_booking\"), stored(\"vec_related\"));",
+                  "const unrel = cosine(stored(\"vec_booking\"), r.embedding);",
+                  "console.log(\"cosine related=\" + rel.toFixed(4) + \" unrelated=\" + unrel.toFixed(4));",
+                  "pm.test(\"Related query is closer to A1 than the unrelated one\", () => pm.expect(rel).to.be.above(unrel));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A7 Request id is passed through",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-ID",
+                "value": "{{request_id}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "The main API sends its own request id, so a query can be traced across both logs.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Opening hours on public holidays\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"request_id\", \"postman-\" + Date.now().toString(36));",
+                  "pm.collectionVariables.set(\"last_query\", \"Opening hours on public holidays\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Same X-Request-ID returned\", () => pm.expect(pm.response.headers.get(\"X-Request-ID\")).to.eql(pm.collectionVariables.get(\"request_id\")));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B. Authentication refusals",
+      "item": [
+        {
+          "name": "B1 Embed without a token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "No Authorization header.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B2 Embed with a wrong token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Compared in constant time.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "not-the-service-token-xxxxxxxxxxxxxxxxxxxx",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B3 Embed with the right token but Basic auth",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Only the Bearer scheme is accepted.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "service",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{qe_service_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B4 Readiness without a token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/ready",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": "Only /health is open.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B5 Model information without a token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/model",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "model"
+              ]
+            },
+            "description": "Only /health is open.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B6 Unknown path without a token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/does-not-exist",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "does-not-exist"
+              ]
+            },
+            "description": "Authentication is checked before routing, so no path information leaks without a token.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error code not_authenticated\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_authenticated\"));",
+                  "pm.test(\"WWW-Authenticate: Bearer\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.eql(\"Bearer\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C. Validation and limits",
+      "item": [
+        {
+          "name": "C1 Empty query",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C2 Whitespace-only query",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Empty after normalisation (whitespace and invisible characters removed).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \" \\n\\t  ​ \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code query_empty\", () => pm.expect(pm.response.json().error.code).to.eql(\"query_empty\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C3 Query one character over the limit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "max_query_chars + 1 characters (stored by 'Model information'; default 2000).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"query\": \"{{long_query}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const n = Number(pm.collectionVariables.get(\"max_query_chars\") || \"2000\") + 1;",
+                  "const q = \"Lorem ipsum \".repeat(Math.ceil(n / 12)).slice(0, n - 1) + \"x\";",
+                  "pm.collectionVariables.set(\"long_query\", q);",
+                  "pm.collectionVariables.set(\"last_query\", q);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code query_too_long\", () => pm.expect(pm.response.json().error.code).to.eql(\"query_too_long\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C4 Unknown field",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "The request schema forbids extra fields.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Booking policy\",\n  \"top_k\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"Booking policy\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));",
+                  "pm.test(\"Points at the extra field\", () => pm.expect(JSON.stringify(pm.response.json().error.details)).to.include(\"top_k\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C5 Query is not a string",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Strict string: numbers are not converted.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": 12345\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C6 Missing query field",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C7 Malformed JSON",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"query\": \"unterminated",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C8 Body larger than the byte limit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": "Refused before parsing (default limit 16384 bytes).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"query\": \"{{huge_query}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"huge_query\", \"a\".repeat(20000));",
+                  "pm.collectionVariables.set(\"last_query\", \"a\".repeat(40));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 413\", () => pm.response.to.have.status(413));",
+                  "pm.test(\"Error code request_too_large\", () => pm.expect(pm.response.json().error.code).to.eql(\"request_too_large\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C9 Wrong method",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/query",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "query"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 405\", () => pm.response.to.have.status(405));",
+                  "pm.test(\"Error code method_not_allowed\", () => pm.expect(pm.response.json().error.code).to.eql(\"method_not_allowed\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C10 Unknown path (with token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{qe_base_url}}/embeddings/documents",
+              "host": [
+                "{{qe_base_url}}"
+              ],
+              "path": [
+                "embeddings",
+                "documents"
+              ]
+            },
+            "description": "Only query embedding is offered; document embedding stays in the Stage 3.6 worker."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"last_query\", \"\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error code not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_found\"));",
+                  "pm.test(\"Error body has code, message and request_id\", () => {",
+                  "  const e = pm.response.json().error;",
+                  "  pm.expect(e).to.have.property(\"code\"); pm.expect(e).to.have.property(\"message\");",
+                  "  pm.expect(e).to.have.property(\"request_id\");",
+                  "});",
+                  "pm.test(\"The query is not echoed back\", () => {",
+                  "  const sent = pm.collectionVariables.get(\"last_query\") || \"\";",
+                  "  if (sent.length >= 8) pm.expect(pm.response.text()).to.not.include(sent.slice(0, 40));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "qe_base_url",
+      "value": "http://127.0.0.1:8090/internal/v1"
+    },
+    {
+      "key": "qe_service_token",
+      "value": ""
+    },
+    {
+      "key": "expected_model",
+      "value": "BAAI/bge-m3"
+    },
+    {
+      "key": "expected_revision",
+      "value": "5617a9f61b028005a4858fdac845db406aefb181"
+    },
+    {
+      "key": "expected_dimension",
+      "value": "1024"
+    },
+    {
+      "key": "max_query_chars",
+      "value": "2000"
+    },
+    {
+      "key": "vec_booking",
+      "value": ""
+    },
+    {
+      "key": "vec_related",
+      "value": ""
+    },
+    {
+      "key": "last_query",
+      "value": ""
+    },
+    {
+      "key": "long_query",
+      "value": ""
+    },
+    {
+      "key": "huge_query",
+      "value": ""
+    },
+    {
+      "key": "request_id",
+      "value": ""
+    }
+  ]
+}
