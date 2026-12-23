@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,7 +29,11 @@ PREVIOUS_KEYS = "k0:api-test-previous-key-0123456789abcd"
 
 @pytest.fixture
 def aapi(make_api: Callable[..., ApiHelper]) -> ApiHelper:
-    return make_api(RETRIEVAL_AUDIT_HMAC_KEY=HMAC_KEY, RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS=PREVIOUS_KEYS)
+    # model_copy does not validate: pass secrets as SecretStr, as Settings would hold them.
+    return make_api(
+        RETRIEVAL_AUDIT_HMAC_KEY=SecretStr(HMAC_KEY),
+        RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS=SecretStr(PREVIOUS_KEYS),
+    )
 
 
 def token(api: ApiHelper, role: str) -> str:

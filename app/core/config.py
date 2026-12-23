@@ -186,6 +186,25 @@ class Settings(BaseSettings):
     # (python -m scripts.purge_retrieval_events). The database refuses anything under 30 days.
     RETRIEVAL_AUDIT_RETENTION_DAYS: int = Field(default=90, ge=30, le=3650)
 
+    # --- Stage 3.8.3: query embedding service (python -m app.workers.query_embedder) ---
+    # A separate process loads the embedding model (EMBEDDING_*) once and embeds retrieval
+    # queries; the API calls it over loopback HTTP and never loads a model. Both sides read these.
+    # The service binds to this loopback host only; it refuses any other address.
+    QUERY_EMBEDDING_HOST: str = "127.0.0.1"
+    QUERY_EMBEDDING_PORT: int = Field(default=8090, ge=1024, le=65535)
+    # Where the API reaches the service (a loopback http URL in this stage).
+    QUERY_EMBEDDING_URL: str = "http://127.0.0.1:8090"
+    # Shared secret (at least 32 characters) sent by the API as a bearer token on every request.
+    # The service refuses to start without it; the API reports the service as unavailable.
+    QUERY_EMBEDDING_SERVICE_TOKEN: SecretStr | None = None
+    QUERY_EMBEDDING_MAX_QUERY_CHARS: int = Field(default=2000, ge=16, le=20_000)  # after normalising
+    QUERY_EMBEDDING_MAX_REQUEST_BYTES: int = Field(default=16_384, ge=1024, le=1_048_576)
+    # Requests admitted at once (one inference runs at a time; the rest wait). More get 429.
+    QUERY_EMBEDDING_MAX_PENDING: int = Field(default=8, ge=1, le=256)
+    QUERY_EMBEDDING_TIMEOUT_SECONDS: float = Field(default=10.0, ge=0.5, le=120)  # per query, in the service
+    # Client side: connect + read limit for one call (more than the service's own timeout).
+    QUERY_EMBEDDING_CLIENT_TIMEOUT_SECONDS: float = Field(default=15.0, ge=1, le=180)
+
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
@@ -227,6 +246,34 @@ class Settings(BaseSettings):
 
         parse_previous_keys(value.get_secret_value())  # raises ValueError without echoing a key
         return value
+
+    @field_validator("QUERY_EMBEDDING_SERVICE_TOKEN")
+    @classmethod
+    def _check_service_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            raw = value.get_secret_value()
+            if len(raw) < 32 or raw.lower() in _PLACEHOLDER_SECRETS:
+                raise ValueError(
+                    "QUERY_EMBEDDING_SERVICE_TOKEN must be a random value of at least 32 characters"
+                )
+        return value
+
+    @field_validator("QUERY_EMBEDDING_HOST")
+    @classmethod
+    def _check_service_host(cls, value: str) -> str:
+        if value.strip().lower() not in LOOPBACK_HOSTS:
+            raise ValueError("QUERY_EMBEDDING_HOST must be a loopback address (127.0.0.1, ::1 or localhost)")
+        return value.strip().lower()
+
+    @field_validator("QUERY_EMBEDDING_URL")
+    @classmethod
+    def _check_service_url(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme != "http" or (parts.hostname or "").lower() not in LOOPBACK_HOSTS:
+            raise ValueError("QUERY_EMBEDDING_URL must be an http URL on a loopback host")
+        if parts.username or parts.password or parts.query or parts.fragment or parts.path not in ("", "/"):
+            raise ValueError("QUERY_EMBEDDING_URL must be scheme, host and port only")
+        return value.strip().rstrip("/")
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -284,6 +331,7 @@ class Settings(BaseSettings):
         "EMBEDDING_API_KEY",
         "RETRIEVAL_AUDIT_HMAC_KEY",
         "RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS",
+        "QUERY_EMBEDDING_SERVICE_TOKEN",
         mode="before",
     )
     @classmethod
@@ -371,9 +419,18 @@ class Settings(BaseSettings):
         db_password = urlsplit(self.DATABASE_URL.get_secret_value()).password
         if db_password:
             values += [db_password, unquote(db_password)]
-        for secret in (self.QDRANT_API_KEY, self.LLM_API_KEY, self.EMBEDDING_API_KEY):
+        for secret in (
+            self.QDRANT_API_KEY,
+            self.LLM_API_KEY,
+            self.EMBEDDING_API_KEY,
+            self.RETRIEVAL_AUDIT_HMAC_KEY,
+            self.QUERY_EMBEDDING_SERVICE_TOKEN,
+        ):
             if secret is not None:
                 values.append(secret.get_secret_value())
+        if self.RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS is not None:
+            raw = self.RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS.get_secret_value()
+            values += [raw, *(item.partition(":")[2].strip() for item in raw.split(","))]
         return [v for v in values if len(v) >= 4]
 
 

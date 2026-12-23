@@ -44,6 +44,20 @@ Check:
 Connect with a SQL client: host `127.0.0.1`, port `5433`, database and user from `.env`.
 Or from inside the container: `docker compose exec postgres psql -U dsh_app -d dsh_ai_brain`.
 
+## Run the query embedding service (Stage 3.8.3)
+
+Retrieval needs query vectors from the same model as the documents. A separate process loads it
+(the API never does). It needs `requirements-embeddings-local.txt`, the `EMBEDDING_*` settings,
+and `QUERY_EMBEDDING_SERVICE_TOKEN` in `.env` (the API reads the same token):
+
+```powershell
+.\venv\Scripts\python.exe -m app.workers.query_embedder   # loopback 127.0.0.1:8090; Ctrl+C stops it
+```
+
+It answers `GET http://127.0.0.1:8090/internal/v1/health` at once and reports ready about
+10 seconds later, once the model is loaded (the other routes need the bearer token). Details:
+[docs/stage-3/STAGE_3_8_3_QUERY_EMBEDDING_SERVICE.md](stage-3/STAGE_3_8_3_QUERY_EMBEDDING_SERVICE.md).
+
 ## Run tests
 
 ```powershell

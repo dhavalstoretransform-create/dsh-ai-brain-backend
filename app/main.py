@@ -17,6 +17,7 @@ from app.core.middleware import REQUEST_ID_HEADER, register_middleware
 from app.database.errors import register_database_exception_handlers
 from app.database.session import Database
 from app.integrations.qdrant.client import QdrantConnection
+from app.integrations.query_embedding import QueryEmbeddingClient
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     qdrant = QdrantConnection(settings)
     app.state.database = database
     app.state.qdrant = qdrant
+    # Stage 3.8.3: the query embedding service client (no model here; nothing is contacted yet).
+    query_embedding = QueryEmbeddingClient.from_settings(settings)
+    app.state.query_embedding = query_embedding
 
     # Non-fatal: the API starts even if a dependency is down; /health/readiness reports it.
     report = await check_dependencies(database, qdrant, settings.READINESS_CHECK_TIMEOUT_SECONDS)
@@ -40,7 +44,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        for name, close in (("qdrant", qdrant.close), ("postgres", database.dispose)):
+        closers = [("qdrant", qdrant.close), ("postgres", database.dispose)]
+        if query_embedding is not None:
+            closers.append(("query_embedding", query_embedding.close))
+        for name, close in closers:
             try:
                 await close()
             except Exception as exc:  # noqa: BLE001 - shutdown must continue for the other resource
