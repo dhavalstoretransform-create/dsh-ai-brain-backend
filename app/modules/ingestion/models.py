@@ -40,6 +40,7 @@ class JobType(StrEnum):
 
 
 class JobStatus(StrEnum):
+    PENDING = "pending"  # created, not yet released to workers (Stage 3.5)
     QUEUED = "queued"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
@@ -49,7 +50,10 @@ class JobStatus(StrEnum):
 
 TERMINAL_JOB_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 
+ACTIVE_JOB_STATUSES = frozenset({JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING})
+
 JOB_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
+    JobStatus.PENDING: frozenset({JobStatus.QUEUED, JobStatus.CANCELLED}),
     JobStatus.QUEUED: frozenset({JobStatus.RUNNING, JobStatus.CANCELLED}),
     JobStatus.RUNNING: frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.FAILED: frozenset({JobStatus.QUEUED}),  # retry, while retries remain
@@ -86,6 +90,9 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "finished_at IS NULL OR started_at IS NULL OR finished_at >= started_at", name="time_order"
         ),
+        # Stage 3.5: a lease exists only while a worker runs the job; page jobs name their source.
+        CheckConstraint("lease_expires_at IS NULL OR status = 'running'", name="lease_only_running"),
+        CheckConstraint("page_id IS NULL OR source_id IS NOT NULL", name="page_needs_source"),
         # Keeps version_id inside document_id.
         ForeignKeyConstraint(
             ["version_id", "document_id"],
@@ -94,6 +101,26 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index("ix_ingestion_jobs_status_priority_created_at", "status", "priority", "created_at"),
         Index("ix_ingestion_jobs_version_id", "version_id"),
+        Index("ix_ingestion_jobs_page_id", "page_id"),
+        # Stage 3.5: at most one active text extraction per document version and per page.
+        Index(
+            "uq_ingestion_jobs_active_extraction_version",
+            "version_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'text_extraction' AND status IN ('pending', 'queued', 'running') "
+                "AND version_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_ingestion_jobs_active_extraction_page",
+            "page_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'text_extraction' AND status IN ('pending', 'queued', 'running') "
+                "AND page_id IS NOT NULL"
+            ),
+        ),
     )
 
     job_type: Mapped[str] = mapped_column(String(32))
@@ -107,6 +134,9 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("knowledge_documents.id", ondelete="RESTRICT"), index=True
     )
     version_id: Mapped[uuid.UUID | None] = mapped_column()
+    page_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("website_crawl_pages.id", ondelete="RESTRICT")
+    )
     priority: Mapped[int] = mapped_column(SmallInteger, default=100, server_default="100")
     progress_percent: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     retry_count: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
@@ -115,6 +145,8 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     worker_id: Mapped[str | None] = mapped_column(String(100))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)
     parameters: Mapped[dict[str, Any]] = mapped_column(

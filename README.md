@@ -84,3 +84,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * Stage 3.2 knowledge sources: [source registration API](docs/stage-3/STAGE_3_2_SOURCE_REGISTRATION_API.md)
 * Stage 3.3 knowledge documents: [document registration and upload](docs/stage-3/STAGE_3_3_DOCUMENT_REGISTRATION_UPLOAD.md)
 * Stage 3.4 website crawling: [website source crawling foundation](docs/stage-3/STAGE_3_4_WEBSITE_CRAWLING_FOUNDATION.md) (worker: `python -m app.workers.crawler`)
+* Stage 3.5 content extraction: [website and document content extraction](docs/stage-3/STAGE_3_5_CONTENT_EXTRACTION_PROCESSING.md) (worker: `python -m app.workers.extractor`)

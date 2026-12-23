@@ -81,6 +81,16 @@ class Settings(BaseSettings):
     CRAWLER_LEASE_SECONDS: int = Field(default=120, ge=30, le=3600)
     CRAWLER_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
 
+    # --- Content extraction worker (Stage 3.5, ``python -m app.workers.extractor``) --
+    # Every input is parsed in a separate child process, killed after the timeout. Memory and
+    # CPU limits are applied in the child on POSIX (Linux production); Windows has no rlimits.
+    EXTRACTION_TIMEOUT_SECONDS: int = Field(default=120, ge=5, le=3600)
+    EXTRACTION_MEMORY_LIMIT_MB: int = Field(default=1024, ge=128, le=16_384)
+    EXTRACTION_MAX_PDF_PAGES: int = Field(default=1000, ge=1, le=10_000)
+    EXTRACTION_MAX_TEXT_CHARS: int = Field(default=10_000_000, ge=10_000, le=100_000_000)
+    EXTRACTION_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
+    EXTRACTION_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
+
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"

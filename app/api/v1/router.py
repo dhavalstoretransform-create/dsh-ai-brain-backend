@@ -5,6 +5,7 @@ from app.api.v1.endpoints import (
     health,
     knowledge_crawling,
     knowledge_documents,
+    knowledge_extraction,
     knowledge_sources,
     users,
 )
@@ -17,3 +18,4 @@ api_router.include_router(users.roles_router)
 api_router.include_router(knowledge_sources.router)
 api_router.include_router(knowledge_documents.router)
 api_router.include_router(knowledge_crawling.router)
+api_router.include_router(knowledge_extraction.router)

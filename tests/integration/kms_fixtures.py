@@ -29,8 +29,9 @@ from app.modules.knowledge.models import (
 from app.modules.users.permissions import Permissions
 
 KMS_TABLES = (
-    "ingestion_job_events, ingestion_jobs, knowledge_audit_logs, knowledge_document_taxonomies, "
-    "knowledge_taxonomies, knowledge_source_references, knowledge_agent_access, knowledge_agents, "
+    "knowledge_extractions, ingestion_job_events, ingestion_jobs, knowledge_audit_logs, "
+    "knowledge_document_taxonomies, knowledge_taxonomies, knowledge_source_references, "
+    "knowledge_agent_access, knowledge_agents, "
     "knowledge_approvals, knowledge_chunks, knowledge_document_versions, knowledge_documents, "
     "knowledge_sources"
 )

@@ -1,5 +1,5 @@
-"""KMS migrations 0003/0004 (and 0005 crawl tables): upgrade, downgrade, seed idempotence,
-Stage 2 compatibility.
+"""KMS migrations 0003/0004 (plus 0005 crawl tables, 0006 content extraction): upgrade,
+downgrade, seed idempotence, Stage 2 compatibility.
 
 Runs only against the local *_test database (guarded in tests/conftest.py). Downgrades here
 are destructive by nature and must never be run against Neon or production.
@@ -38,7 +38,10 @@ CRAWL_TABLES = {
     "website_crawl_job_events",
     "website_crawl_pages",
 }
-HEAD = "0005_website_crawling"
+EXTRACTION_TABLES = {"knowledge_extractions"}
+LATER_TABLES = CRAWL_TABLES | EXTRACTION_TABLES
+HEAD = "0006_content_extraction"
+CRAWL = "0005_website_crawling"
 SEED = "0004_kms_seed"
 
 
@@ -84,7 +87,7 @@ def clean_head(settings: Settings, migrated_database: None) -> Iterator[Settings
 def test_head_has_all_tables_and_conservative_seed(clean_head: Settings) -> None:
     s = clean_head
     assert _revision(s) == HEAD
-    assert STAGE2_TABLES | KMS_TABLE_SET | CRAWL_TABLES <= _tables(s)
+    assert STAGE2_TABLES | KMS_TABLE_SET | LATER_TABLES <= _tables(s)
 
     sources = _query(s, "SELECT slug, status, canonical_source_id IS NOT NULL FROM knowledge_sources")
     assert len(sources) == 10
@@ -142,7 +145,7 @@ def test_downgrade_to_stage2_keeps_stage2_data_and_upgrade_restores(clean_head: 
         command.downgrade(_config(), "0002_seed_roles_permissions")
         assert _revision(s) == "0002_seed_roles_permissions"
         tables = _tables(s)
-        assert not ((KMS_TABLE_SET | CRAWL_TABLES) & tables)
+        assert not ((KMS_TABLE_SET | LATER_TABLES) & tables)
         assert STAGE2_TABLES <= tables
         assert _query(s, "SELECT count(*) FROM users WHERE id = :id", id=user_id) == [(1,)]
         assert _query(s, "SELECT count(*) FROM permissions") == [(10,)]  # knowledge.approve removed
@@ -151,7 +154,7 @@ def test_downgrade_to_stage2_keeps_stage2_data_and_upgrade_restores(clean_head: 
 
         command.upgrade(_config(), "head")
         assert _revision(s) == HEAD
-        assert CRAWL_TABLES <= _tables(s)
+        assert LATER_TABLES <= _tables(s)
         assert _query(s, "SELECT count(*) FROM permissions") == [(11,)]
         assert _query(s, "SELECT count(*) FROM users WHERE id = :id", id=user_id) == [(1,)]
     finally:
@@ -168,7 +171,59 @@ def test_seed_downgrade_refuses_to_drop_owner_configured_access_rules(clean_head
     )
     with pytest.raises(RuntimeError, match="access rule"):
         command.downgrade(_config(), "0003_kms_schema")
-    assert _revision(s) == HEAD  # the whole downgrade (0005 included) was rolled back
-    assert CRAWL_TABLES <= _tables(s)
+    assert _revision(s) == HEAD  # the whole downgrade (0005, 0006 included) was rolled back
+    assert LATER_TABLES <= _tables(s)
     assert _query(s, "SELECT count(*) FROM knowledge_agent_access") == [(1,)]
     _query(s, "DELETE FROM knowledge_agent_access")
+
+
+# --- 0006 content extraction ---------------------------------------------------------------------
+
+_JOB_COLUMNS = (
+    "SELECT column_name FROM information_schema.columns WHERE table_name = 'ingestion_jobs' "
+    "AND column_name IN ('page_id', 'lease_expires_at', 'heartbeat_at') ORDER BY 1"
+)
+_PENDING_JOB = (
+    "INSERT INTO ingestion_jobs (id, job_type, status, source_id) "
+    "SELECT :id, 'text_extraction', :status, id FROM knowledge_sources LIMIT 1"
+)
+
+
+def test_0006_adds_extraction_schema_and_downgrade_restores_stage_3_4(clean_head: Settings) -> None:
+    s = clean_head
+    assert _query(s, _JOB_COLUMNS) == [("heartbeat_at",), ("lease_expires_at",), ("page_id",)]
+    triggers = _query(
+        s,
+        "SELECT tgname FROM pg_trigger "
+        "WHERE tgrelid = 'knowledge_extractions'::regclass AND NOT tgisinternal",
+    )
+    assert triggers == [("trg_knowledge_extractions_append_only",)]
+    pending = uuid.uuid4()
+    _query(s, _PENDING_JOB, id=pending, status="pending")  # the widened CHECK accepts 'pending'
+    _query(s, "DELETE FROM ingestion_jobs WHERE id = :id", id=pending)
+
+    command.downgrade(_config(), CRAWL)
+    try:
+        assert _revision(s) == CRAWL
+        assert not (EXTRACTION_TABLES & _tables(s))
+        assert CRAWL_TABLES <= _tables(s)
+        assert _query(s, _JOB_COLUMNS) == []
+        with pytest.raises(Exception, match="ck_ingestion_jobs_status_valid"):
+            _query(s, _PENDING_JOB, id=uuid.uuid4(), status="pending")  # Stage 3.1 CHECK restored
+    finally:
+        command.upgrade(_config(), "head")
+    assert _revision(s) == HEAD
+    assert EXTRACTION_TABLES <= _tables(s)
+
+
+def test_0006_downgrade_refuses_while_jobs_are_pending(clean_head: Settings) -> None:
+    s = clean_head
+    job_id = uuid.uuid4()
+    _query(s, _PENDING_JOB, id=job_id, status="pending")
+    try:
+        with pytest.raises(Exception, match="ck_ingestion_jobs_status_valid"):
+            command.downgrade(_config(), CRAWL)
+        assert _revision(s) == HEAD  # rolled back as a whole
+        assert EXTRACTION_TABLES <= _tables(s)
+    finally:
+        _query(s, "DELETE FROM ingestion_jobs WHERE id = :id", id=job_id)

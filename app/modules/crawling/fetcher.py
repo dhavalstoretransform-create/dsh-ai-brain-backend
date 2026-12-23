@@ -316,7 +316,18 @@ class SafeFetcher:
         return result
 
 
-_KEPT_HEADERS = frozenset({"retry-after", "content-type", "content-length", "x-robots-tag"})
+_KEPT_HEADERS = frozenset(
+    {
+        "retry-after",
+        "content-type",
+        "content-length",
+        "x-robots-tag",
+        # Stage 3.5: provenance metadata recorded with page extractions
+        "last-modified",
+        "etag",
+        "content-language",
+    }
+)
 
 
 class _Redirect(Exception):

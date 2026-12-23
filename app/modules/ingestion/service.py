@@ -1,6 +1,7 @@
 """Ingestion job tracking: create jobs, move them through their statuses, record events.
 
-Bookkeeping only: no worker, queue, crawler, transcriber or embedder exists yet. Creating a
+Job bookkeeping. Stage 3.5 adds the text extraction worker (``app.modules.extraction``), which
+uses these functions with ``actor=None``; jobs may start ``pending`` and carry a lease. Creating a
 job needs ``knowledge.manage``; status updates come from the trusted worker (``actor=None``)
 or from a knowledge manager. A job for a version is only accepted once the version is approved.
 
@@ -76,6 +77,8 @@ def _move(session: AsyncSession, job: IngestionJob, target: JobStatus, message: 
     if target not in JOB_TRANSITIONS[JobStatus(job.status)]:
         raise ConflictError(f"A job cannot move from '{job.status}' to '{target.value}'.")
     previous, job.status = job.status, target.value
+    if previous == JobStatus.RUNNING and target != JobStatus.RUNNING:
+        job.lease_expires_at = None  # the worker's lease ends with the run (worker_id is kept)
     event = JobEventType.STATUS_CHANGED
     _event(session, job, event, from_status=previous, to_status=job.status, message=message)
 
@@ -88,14 +91,20 @@ async def create_job(
     source_id: uuid.UUID | None = None,
     document_id: uuid.UUID | None = None,
     version_id: uuid.UUID | None = None,
+    page_id: uuid.UUID | None = None,
     priority: int = 100,
     max_retries: int = 3,
     parameters: dict[str, Any] | None = None,
+    initial_status: JobStatus = JobStatus.QUEUED,
 ) -> IngestionJob:
     if not actor.has_permission(Permissions.KNOWLEDGE_MANAGE):
         raise PermissionDeniedError()
     if source_id is None and document_id is None and version_id is None:
         raise InvalidInputError("target", "A job needs a source, document or version.")
+    if page_id is not None and source_id is None:
+        raise InvalidInputError("target", "A page job needs its source.")
+    if initial_status not in (JobStatus.PENDING, JobStatus.QUEUED):
+        raise InvalidInputError("status", "A job starts as pending or queued.")
     if version_id is not None:
         version = await session.get(KnowledgeDocumentVersion, version_id)
         if version is None:
@@ -108,6 +117,8 @@ async def create_job(
         source_id=source_id,
         document_id=document_id,
         version_id=version_id,
+        page_id=page_id,
+        status=initial_status.value,
         priority=priority,
         max_retries=max_retries,
         parameters=redact(parameters) or {},
@@ -115,7 +126,7 @@ async def create_job(
     )
     session.add(job)
     await session.flush()
-    _event(session, job, JobEventType.CREATED, to_status=JobStatus.QUEUED.value)
+    _event(session, job, JobEventType.CREATED, to_status=initial_status.value)
     await session.flush()
     return job
 
@@ -212,6 +223,16 @@ async def retry_job(
     job.started_at = None
     job.finished_at = None
     job.progress_percent = 0
+    await session.flush()
+    return job
+
+
+async def queue_job(session: AsyncSession, actor: AuthenticatedUser, job_id: uuid.UUID) -> IngestionJob:
+    """Release a pending job to the workers (pending -> queued)."""
+    if not actor.has_permission(Permissions.KNOWLEDGE_MANAGE):
+        raise PermissionDeniedError()
+    job = await _locked_job(session, job_id)
+    _move(session, job, JobStatus.QUEUED)
     await session.flush()
     return job
 

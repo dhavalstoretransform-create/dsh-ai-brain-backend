@@ -7,6 +7,7 @@ from app.database.base import Base
 from app.modules.audit import models as _audit_models  # noqa: F401
 from app.modules.authentication import models as _authentication_models  # noqa: F401
 from app.modules.crawling import models as _crawling_models  # noqa: F401
+from app.modules.extraction import models as _extraction_models  # noqa: F401
 from app.modules.ingestion import models as _ingestion_models  # noqa: F401
 from app.modules.knowledge import models as _knowledge_models  # noqa: F401
 from app.modules.users import models as _users_models  # noqa: F401
