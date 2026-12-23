@@ -151,6 +151,17 @@ class ChunkIndexingStatus(StrEnum):
     DELETED = "deleted"  # removed from Qdrant; row kept for history
 
 
+class ChunkType(StrEnum):
+    """Stage 3.6 chunk kinds. ``section`` chunks are parents (a whole section, context only):
+    they are never embedded or indexed themselves."""
+
+    TEXT = "text"
+    LIST = "list"
+    TABLE = "table"
+    CODE = "code"
+    SECTION = "section"
+
+
 class AccessLevel(StrEnum):
     DENY = "deny"
     METADATA = "metadata"  # may know the document exists (title, URL, references); no content

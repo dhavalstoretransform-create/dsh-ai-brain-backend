@@ -3,3 +3,6 @@
 pytest==9.2.0
 httpx2==2.18.1
 ruff==0.17.8
+# Light parts of requirements-embeddings-local.txt the unit tests use (no torch needed):
+tokenizers==0.23.3
+huggingface_hub==2.8.0

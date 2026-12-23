@@ -1,0 +1,12 @@
+# Local Hugging Face embedding models (EMBEDDING_PROVIDER=huggingface_local, e.g. BAAI/bge-m3)
+# and model tokenizers for chunk sizes (CHUNK_TOKENIZER=auto / huggingface/...). Install it only
+# where the embedding and chunking workers run: the API never loads a model and does not need it.
+#   pip install -r requirements-embeddings-local.txt
+# torch from PyPI is a CPU build on Windows/macOS and a CUDA build on Linux. For a CPU-only Linux
+# image (much smaller) install torch first from https://download.pytorch.org/whl/cpu.
+-r requirements.txt
+sentence-transformers==6.3.0  # Apache-2.0; loads and runs the model
+torch==2.16.0  # BSD-3; CPU / CUDA / MPS inference
+transformers==5.27.1  # Apache-2.0; model and tokenizer implementation
+tokenizers==0.23.3  # Apache-2.0; fast tokenizer (also used for chunk sizes)
+huggingface_hub==2.8.0  # Apache-2.0; downloads public model files into the local cache

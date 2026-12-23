@@ -23,6 +23,13 @@ class Environment(StrEnum):
     PRODUCTION = "production"
 
 
+# A Hugging Face repository / revision name segment: starts with a letter or digit, no "..", no
+# path separators (repository ids are "owner/name").
+HF_SEGMENT = r"[A-Za-z0-9][\w-]*(?:\.[\w-]+)*"
+# Chunk tokenizer names (see ``app.modules.chunking.tokenizer``).
+TOKENIZER_NAME_PATTERN = rf"tiktoken/cl100k_base|huggingface/{HF_SEGMENT}/{HF_SEGMENT}(@{HF_SEGMENT})?"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -65,8 +72,33 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str | None = None
     LLM_API_KEY: SecretStr | None = None
     LLM_MODEL: str | None = None
-    EMBEDDING_PROVIDER: str | None = None
-    EMBEDDING_MODEL: str | None = None
+    # Embeddings (Stage 3.6). Provider adapters live in ``app/integrations/llm``:
+    # "huggingface_local" (a sentence-transformers model run on this machine's CPU/GPU, e.g.
+    # BAAI/bge-m3) and "fake" (deterministic vectors, development and tests only). Empty = not
+    # configured: embedding jobs then fail with ``embedding_not_configured``.
+    EMBEDDING_PROVIDER: Literal["huggingface_local", "fake"] | None = None
+    EMBEDDING_MODEL: str | None = Field(
+        default=None,
+        pattern=rf"^{HF_SEGMENT}(/{HF_SEGMENT})?$",
+        max_length=200,
+    )
+    # Remote providers only (none yet); a local model needs no key.
+    EMBEDDING_API_KEY: SecretStr | None = None
+    EMBEDDING_DIMENSIONS: int | None = Field(default=None, ge=8, le=8192)
+    # huggingface_local: model revision (a commit hash pins the exact weights; required in
+    # production), device, precision, where weights are cached and whether they may be fetched.
+    EMBEDDING_MODEL_REVISION: str | None = Field(default=None, pattern=rf"^{HF_SEGMENT}$", max_length=100)
+    EMBEDDING_DEVICE: str = Field(default="auto", pattern=r"^(auto|cpu|mps|cuda(:\d{1,2})?)$")
+    EMBEDDING_DTYPE: Literal["float32", "float16", "bfloat16"] = "float32"
+    EMBEDDING_CACHE_DIR: str | None = None  # default: the Hugging Face cache (~/.cache/huggingface)
+    EMBEDDING_ALLOW_DOWNLOAD: bool = True  # false = offline: weights must already be cached
+    # Memory: texts per forward pass, padded tokens per forward pass (batch x longest text),
+    # and the longest accepted input (longer inputs fail; they are never silently truncated).
+    EMBEDDING_LOCAL_BATCH_SIZE: int = Field(default=8, ge=1, le=512)
+    EMBEDDING_LOCAL_MAX_BATCH_TOKENS: int = Field(default=8192, ge=256, le=1_048_576)
+    EMBEDDING_MAX_SEQ_LENGTH: int = Field(default=1024, ge=16, le=8192)
+    EMBEDDING_CPU_THREADS: int | None = Field(default=None, ge=1, le=256)
+    EMBEDDING_GPU_MEMORY_FRACTION: float | None = Field(default=None, ge=0.05, le=1.0)
 
     # --- Storage -------------------------------------------------------------
     STORAGE_PROVIDER: str = "local"
@@ -90,6 +122,39 @@ class Settings(BaseSettings):
     EXTRACTION_MAX_TEXT_CHARS: int = Field(default=10_000_000, ge=10_000, le=100_000_000)
     EXTRACTION_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
     EXTRACTION_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
+
+    # --- Chunking worker (Stage 3.6, ``python -m app.workers.chunker``) ------------
+    # Defaults for new chunking runs; every run records the exact configuration (and its hash).
+    # CHUNK_TOKENIZER counts the chunk sizes: "auto" = the embedding model's own tokenizer for
+    # huggingface_local, otherwise the bundled "tiktoken/cl100k_base"; or name one explicitly
+    # ("tiktoken/cl100k_base" or "huggingface/<repo>[@<revision>]").
+    CHUNK_TOKENIZER: str = Field(
+        default="auto",
+        pattern=rf"^(auto|{TOKENIZER_NAME_PATTERN})$",
+    )
+    CHUNK_TARGET_TOKENS: int = Field(default=500, ge=50, le=8000)
+    CHUNK_MAX_TOKENS: int = Field(default=700, ge=64, le=8000)
+    CHUNK_MIN_TOKENS: int = Field(default=100, ge=1, le=4000)
+    CHUNK_OVERLAP_TOKENS: int = Field(default=75, ge=0, le=2000)
+    CHUNK_MAX_OVERLAP_RATIO: float = Field(default=0.2, ge=0, le=0.5)
+    CHUNK_PARENT_MAX_TOKENS: int = Field(default=2000, ge=0, le=16_000)  # 0 = no parent chunks
+    CHUNK_MAX_CHUNKS_PER_VERSION: int = Field(default=5000, ge=1, le=100_000)
+    CHUNKING_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
+    CHUNKING_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
+
+    # --- Embedding worker (Stage 3.6, ``python -m app.workers.embedder``) -----------
+    EMBEDDING_BATCH_SIZE: int = Field(default=64, ge=1, le=2048)
+    EMBEDDING_BATCH_MAX_TOKENS: int = Field(default=100_000, ge=100, le=1_000_000)
+    EMBEDDING_REQUESTS_PER_MINUTE: int = Field(default=300, ge=1, le=100_000)
+    EMBEDDING_TOKENS_PER_MINUTE: int = Field(default=500_000, ge=100, le=100_000_000)
+    EMBEDDING_REQUEST_TIMEOUT_SECONDS: float = Field(default=60.0, ge=1, le=600)
+    EMBEDDING_MAX_ATTEMPTS: int = Field(default=4, ge=1, le=10)  # per batch, transient errors only
+    # Hard limits per embedding job, checked before the first provider request.
+    EMBEDDING_MAX_TOKENS_PER_JOB: int = Field(default=2_000_000, ge=1000, le=1_000_000_000)
+    EMBEDDING_MAX_COST_PER_JOB: float | None = Field(default=None, ge=0)  # USD; needs a price
+    EMBEDDING_PRICE_PER_MILLION_TOKENS: float | None = Field(default=None, ge=0)  # USD, for estimates
+    EMBEDDING_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
+    EMBEDDING_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
 
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
@@ -150,10 +215,26 @@ class Settings(BaseSettings):
             raise ValueError("QDRANT_URL must start with http:// or https://")
         return value.rstrip("/")
 
-    @field_validator("QDRANT_API_KEY", "LLM_API_KEY", mode="before")
+    @field_validator("QDRANT_API_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY", mode="before")
     @classmethod
     def _empty_secret_is_none(cls, value: object) -> object:
         # An empty "QDRANT_API_KEY=" line in .env means "not set", not an empty key.
+        return None if value == "" else value
+
+    @field_validator(
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
+        "EMBEDDING_MODEL_REVISION",
+        "EMBEDDING_CACHE_DIR",
+        "EMBEDDING_CPU_THREADS",
+        "EMBEDDING_GPU_MEMORY_FRACTION",
+        "EMBEDDING_MAX_COST_PER_JOB",
+        "EMBEDDING_PRICE_PER_MILLION_TOKENS",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
         return None if value == "" else value
 
     @field_validator("COOKIE_DOMAIN", mode="before")
@@ -182,6 +263,29 @@ class Settings(BaseSettings):
                 raise ValueError("Wildcard CORS origins are not allowed in production")
             if self.QDRANT_API_KEY is None:
                 raise ValueError("QDRANT_API_KEY is required in production")
+            if self.EMBEDDING_PROVIDER == "fake":
+                raise ValueError("The fake embedding provider is not allowed in production")
+            if self.EMBEDDING_PROVIDER == "huggingface_local" and not self.EMBEDDING_MODEL_REVISION:
+                raise ValueError("EMBEDDING_MODEL_REVISION (a commit hash) is required in production")
+        if self.EMBEDDING_PROVIDER == "huggingface_local":
+            if not self.EMBEDDING_MODEL or not self.EMBEDDING_DIMENSIONS:
+                raise ValueError("huggingface_local needs EMBEDDING_MODEL and EMBEDDING_DIMENSIONS")
+            if self.EMBEDDING_DTYPE != "float32" and self.EMBEDDING_DEVICE == "cpu":
+                raise ValueError("EMBEDDING_DTYPE float16/bfloat16 needs a GPU; use float32 on cpu")
+            if self.EMBEDDING_MAX_SEQ_LENGTH <= self.CHUNK_MAX_TOKENS:
+                raise ValueError("EMBEDDING_MAX_SEQ_LENGTH must be larger than CHUNK_MAX_TOKENS")
+            if self.EMBEDDING_LOCAL_MAX_BATCH_TOKENS < self.EMBEDDING_MAX_SEQ_LENGTH:
+                raise ValueError("EMBEDDING_LOCAL_MAX_BATCH_TOKENS must be at least EMBEDDING_MAX_SEQ_LENGTH")
+        if not self.CHUNK_MIN_TOKENS < self.CHUNK_TARGET_TOKENS <= self.CHUNK_MAX_TOKENS:
+            raise ValueError(
+                "Chunk sizes must satisfy CHUNK_MIN_TOKENS < CHUNK_TARGET_TOKENS <= CHUNK_MAX_TOKENS"
+            )
+        if self.CHUNK_OVERLAP_TOKENS >= self.CHUNK_MIN_TOKENS:
+            raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_MIN_TOKENS")
+        if self.CHUNK_OVERLAP_TOKENS > self.CHUNK_MAX_TOKENS * self.CHUNK_MAX_OVERLAP_RATIO:
+            raise ValueError("CHUNK_OVERLAP_TOKENS exceeds CHUNK_MAX_OVERLAP_RATIO of CHUNK_MAX_TOKENS")
+        if self.CHUNK_PARENT_MAX_TOKENS and self.CHUNK_PARENT_MAX_TOKENS <= self.CHUNK_MAX_TOKENS:
+            raise ValueError("CHUNK_PARENT_MAX_TOKENS must be 0 or larger than CHUNK_MAX_TOKENS")
         return self
 
     @property
@@ -194,7 +298,7 @@ class Settings(BaseSettings):
         db_password = urlsplit(self.DATABASE_URL.get_secret_value()).password
         if db_password:
             values += [db_password, unquote(db_password)]
-        for secret in (self.QDRANT_API_KEY, self.LLM_API_KEY):
+        for secret in (self.QDRANT_API_KEY, self.LLM_API_KEY, self.EMBEDDING_API_KEY):
             if secret is not None:
                 values.append(secret.get_secret_value())
         return [v for v in values if len(v) >= 4]

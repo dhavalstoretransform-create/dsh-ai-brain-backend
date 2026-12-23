@@ -16,6 +16,8 @@ The frontend is a separate repository (`DSH-AI-BRAIN-FRONTEND`) and talks to thi
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt          # runtime + test tooling
+# Embedding workers with the local BGE-M3 model also need (torch, ~2.3 GB model on first job):
+# pip install -r requirements-embeddings-local.txt
 Copy-Item .env.example .env
 # Set SECRET_KEY in .env:
 python -c "import secrets; print(secrets.token_urlsafe(48))"
@@ -85,3 +87,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * Stage 3.3 knowledge documents: [document registration and upload](docs/stage-3/STAGE_3_3_DOCUMENT_REGISTRATION_UPLOAD.md)
 * Stage 3.4 website crawling: [website source crawling foundation](docs/stage-3/STAGE_3_4_WEBSITE_CRAWLING_FOUNDATION.md) (worker: `python -m app.workers.crawler`)
 * Stage 3.5 content extraction: [website and document content extraction](docs/stage-3/STAGE_3_5_CONTENT_EXTRACTION_PROCESSING.md) (worker: `python -m app.workers.extractor`)
+* Stage 3.6 chunking and embeddings: [intelligent chunking and embedding generation](docs/stage-3/STAGE_3_6_CHUNKING_EMBEDDINGS.md) (workers: `python -m app.workers.chunker`, `python -m app.workers.embedder`)

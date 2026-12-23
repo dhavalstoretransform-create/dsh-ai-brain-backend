@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     auth,
     health,
+    knowledge_chunking,
     knowledge_crawling,
     knowledge_documents,
     knowledge_extraction,
@@ -19,3 +20,4 @@ api_router.include_router(knowledge_sources.router)
 api_router.include_router(knowledge_documents.router)
 api_router.include_router(knowledge_crawling.router)
 api_router.include_router(knowledge_extraction.router)
+api_router.include_router(knowledge_chunking.router)

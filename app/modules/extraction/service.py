@@ -433,6 +433,28 @@ async def get_extraction(
     return row
 
 
+async def load_verified(storage: FileStorage, key: str, expected_sha: str, expected_size: int) -> bytes:
+    """Read a stored object fully and verify its size and SHA-256 before returning anything.
+    Never reads past the recorded size. Raises ``ObjectNotFoundError`` or
+    ``ExtractionIntegrityError``. Shared with the Stage 3.6 chunking worker."""
+    info = await storage.get_metadata(key)
+    if info is None:
+        raise ObjectNotFoundError()
+    data = bytearray()
+    if info.size == expected_size:
+        async for chunk in storage.get_object(key):
+            data += chunk
+            if len(data) > expected_size:
+                break
+    if len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha:
+        raise ExtractionIntegrityError()
+    return bytes(data)
+
+
+def output_ref(row: KnowledgeExtraction, kind: TextKind) -> tuple[str | None, str | None, int | None]:
+    return _output(row, kind)
+
+
 def _output(row: KnowledgeExtraction, kind: TextKind) -> tuple[str | None, str | None, int | None]:
     if kind == "raw":
         return row.raw_text_key, row.raw_text_sha256, row.raw_text_bytes
@@ -462,12 +484,10 @@ async def read_extraction_output(
     entity, entity_id = (
         (AuditEntity.VERSION, row.version_id) if row.version_id else (AuditEntity.SOURCE, row.source_id)
     )
-    info = await storage.get_metadata(key)
-    data = b""
-    if info is not None and info.size == expected_size:
-        chunks = [chunk async for chunk in storage.get_object(key)]
-        data = b"".join(chunks)
-    if info is None or len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha:
+    try:
+        data = await load_verified(storage, key, expected_sha, expected_size)
+    except (ObjectNotFoundError, ExtractionIntegrityError) as exc:
+        missing = isinstance(exc, ObjectNotFoundError)
         record_knowledge_event(
             session,
             "extraction.integrity_failed",
@@ -475,12 +495,10 @@ async def read_extraction_output(
             entity_id,
             actor_id=actor.id,
             client=client,
-            new_values={"extraction_id": row.id, "kind": kind, "missing": info is None},
+            new_values={"extraction_id": row.id, "kind": kind, "missing": missing},
         )
         await session.commit()
-        if info is None:
-            raise ObjectNotFoundError()
-        raise ExtractionIntegrityError()
+        raise
     record_knowledge_event(
         session,
         "extraction.output_downloaded",

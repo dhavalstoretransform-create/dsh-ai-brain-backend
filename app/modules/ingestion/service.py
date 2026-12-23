@@ -93,7 +93,7 @@ def _move(session: AsyncSession, job: IngestionJob, target: JobStatus, message: 
 
 async def create_job(
     session: AsyncSession,
-    actor: AuthenticatedUser,
+    actor: AuthenticatedUser | None,
     job_type: JobType,
     *,
     source_id: uuid.UUID | None = None,
@@ -104,8 +104,11 @@ async def create_job(
     max_retries: int = 3,
     parameters: dict[str, Any] | None = None,
     initial_status: JobStatus = JobStatus.QUEUED,
+    requested_by_id: uuid.UUID | None = None,
 ) -> IngestionJob:
-    if not actor.has_permission(Permissions.KNOWLEDGE_MANAGE):
+    """``actor=None`` only for the trusted worker chaining a follow-up job (Stage 3.6: an
+    embedding job after chunking); it is then attributed to ``requested_by_id``."""
+    if actor is not None and not actor.has_permission(Permissions.KNOWLEDGE_MANAGE):
         raise PermissionDeniedError()
     if source_id is None and document_id is None and version_id is None:
         raise InvalidInputError("target", "A job needs a source, document or version.")
@@ -130,7 +133,7 @@ async def create_job(
         priority=priority,
         max_retries=max_retries,
         parameters=redact(parameters) or {},
-        requested_by_id=actor.id,
+        requested_by_id=actor.id if actor is not None else requested_by_id,
     )
     session.add(job)
     await session.flush()

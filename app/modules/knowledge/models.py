@@ -46,6 +46,7 @@ from app.modules.knowledge.constants import (
     ApprovalStatus,
     AuditEntity,
     ChunkIndexingStatus,
+    ChunkType,
     DocumentStatus,
     DocumentType,
     IngestionMethod,
@@ -277,15 +278,41 @@ class KnowledgeDocumentVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class KnowledgeChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A retrievable piece of one version. Text lives here; the vector lives in Qdrant."""
+    """A retrievable piece of one version. Text lives here; the vector lives in Qdrant.
+
+    Stage 3.6: every chunk belongs to a chunking run (``knowledge_chunking_runs``), which holds
+    the provenance shared by its chunks (source, extraction, strategy, tokenizer, configuration).
+    A version can have several runs (history); ``chunk_index`` is unique within a run. Section
+    details live in ``metadata``: ``heading_path``, ``section_index``, ``part``/``parts``,
+    ``overlap_tokens`` and, when present, ``table_header_repeated`` and ``merged_sections``.
+    """
 
     __tablename__ = "knowledge_chunks"
     __table_args__ = (
-        UniqueConstraint("version_id", "chunk_index", name="uq_knowledge_chunks_version_id_chunk_index"),
+        UniqueConstraint("chunking_run_id", "chunk_index", name="uq_knowledge_chunks_run_chunk_index"),
+        # Target of the parent and embedding FKs that keep references inside one run.
+        UniqueConstraint("id", "chunking_run_id", name="uq_knowledge_chunks_id_run_id"),
         ForeignKeyConstraint(
             ["version_id", "document_id"],
             ["knowledge_document_versions.id", "knowledge_document_versions.document_id"],
             ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["chunking_run_id", "version_id"],
+            ["knowledge_chunking_runs.id", "knowledge_chunking_runs.version_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["parent_chunk_id", "chunking_run_id"],
+            ["knowledge_chunks.id", "knowledge_chunks.chunking_run_id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(sql_in("chunk_type", ChunkType), name="chunk_type_valid"),
+        CheckConstraint("parent_chunk_id IS NULL OR parent_chunk_id <> id", name="parent_not_self"),
+        CheckConstraint("chunk_type <> 'section' OR parent_chunk_id IS NULL", name="section_has_no_parent"),
+        CheckConstraint(
+            "(page_start IS NULL AND page_end IS NULL) OR (page_start >= 1 AND page_end >= page_start)",
+            name="page_range_valid",
         ),
         CheckConstraint(sql_in("indexing_status", ChunkIndexingStatus), name="indexing_status_valid"),
         CheckConstraint("chunk_index >= 0", name="chunk_index_non_negative"),
@@ -301,11 +328,17 @@ class KnowledgeChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="indexed_has_point",
         ),
         Index("ix_knowledge_chunks_document_id", "document_id"),
+        Index("ix_knowledge_chunks_version_id", "version_id"),
     )
 
     document_id: Mapped[uuid.UUID] = mapped_column()
     version_id: Mapped[uuid.UUID] = mapped_column()
+    chunking_run_id: Mapped[uuid.UUID] = mapped_column()
     chunk_index: Mapped[int] = mapped_column(Integer)
+    chunk_type: Mapped[str] = mapped_column(String(16))
+    parent_chunk_id: Mapped[uuid.UUID | None] = mapped_column()
+    page_start: Mapped[int | None] = mapped_column(Integer)
+    page_end: Mapped[int | None] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
     content_hash: Mapped[str] = mapped_column(String(64))
     token_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

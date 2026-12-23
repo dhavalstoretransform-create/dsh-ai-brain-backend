@@ -32,20 +32,16 @@ ones (malformed file, robots disallow, integrity failure …) are not.
 Never logged: extracted text, document bytes, full URLs with queries, storage keys or paths.
 """
 
-import asyncio
-import contextlib
 import hashlib
 import json
 import logging
-import os
-import socket
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -85,7 +81,15 @@ from app.modules.extraction.types import (
     InputFormat,
 )
 from app.modules.ingestion import service as jobs
-from app.modules.ingestion.models import IngestionJob, JobEventType, JobStatus, JobType
+from app.modules.ingestion.models import IngestionJob, JobType
+from app.modules.ingestion.worker import (
+    DEFAULT_LEASE_SECONDS,
+    RETRY_BASE_SECONDS,
+    JobFailure,
+    LeasedJobWorker,
+    LeaseLost,
+    default_worker_id,
+)
 from app.modules.knowledge.audit import record_knowledge_event
 from app.modules.knowledge.constants import AuditEntity, IngestionMethod, SourceType
 from app.modules.knowledge.constants import SourceStatus as KnowledgeSourceStatus
@@ -96,33 +100,12 @@ from app.modules.knowledge.url_validation import UrlValidator
 logger = logging.getLogger("app.extractor")
 
 STORAGE_PREFIX = "extractions"
-DEFAULT_LEASE_SECONDS = 300
-MAX_LEASE_RECOVERIES = 3
-RETRY_BASE_SECONDS = 60
-RETRY_MAX_SECONDS = 3600
 RETRYABLE_FETCH_CODES = frozenset({"timeout", "connect_error", "http_error", "dns_failed"})
 _CHUNK = 64 * 1024
-T = TypeVar("T")
 
 SandboxRunner = Callable[[Path, ExtractionContext, SandboxLimits], Awaitable[dict[str, Any]]]
 
-
-class LeaseLost(Exception):
-    pass
-
-
-class JobFailure(Exception):
-    """Stop processing a job with a stable code (``retryable``: transient, retry automatically)."""
-
-    def __init__(self, code: str, message: str = "", *, retryable: bool = False):
-        super().__init__(code)
-        self.code = code[:64]
-        self.message = message or code
-        self.retryable = retryable
-
-
-def default_worker_id() -> str:
-    return f"{socket.gethostname()[:60]}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+__all__ = ["ExtractionWorker", "JobFailure", "LeaseLost", "default_worker_id"]
 
 
 def log_event(event: str, **fields: Any) -> None:
@@ -156,7 +139,11 @@ class _Stored:
     size: int
 
 
-class ExtractionWorker:
+class ExtractionWorker(LeasedJobWorker):
+    job_type = JobType.TEXT_EXTRACTION
+    event_prefix = "extraction"
+    logger = logger
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -173,155 +160,28 @@ class ExtractionWorker:
         heartbeat_seconds: float | None = None,
         retry_base_seconds: float = RETRY_BASE_SECONDS,
     ):
-        self._sessions = session_factory
+        super().__init__(
+            session_factory,
+            worker_id=worker_id,
+            lease_seconds=lease_seconds,
+            heartbeat_seconds=heartbeat_seconds,
+            retry_base_seconds=retry_base_seconds,
+        )
         self._storage = storage
         self._validator = validator
-        self.worker_id = (worker_id or default_worker_id())[:100]
-        self._lease = timedelta(seconds=lease_seconds)
         self._sandbox = sandbox or SandboxLimits()
         self._limits = limits or ExtractionLimits()
         self._transport_factory = transport_factory
         self._run_sandbox = run_sandbox
         self._robots_cache = robots_cache or RobotsCache()
-        self._heartbeat = heartbeat_seconds or max(lease_seconds / 3, 1.0)
-        self._retry_base = retry_base_seconds
-
-    # --- Claiming and fencing -------------------------------------------------------------
-
-    async def claim(self) -> uuid.UUID | None:
-        async with self._sessions() as session, session.begin():
-            job = (
-                await session.execute(
-                    select(IngestionJob)
-                    .where(
-                        IngestionJob.job_type == JobType.TEXT_EXTRACTION.value,
-                        (
-                            (IngestionJob.status == JobStatus.QUEUED.value)
-                            & (
-                                IngestionJob.next_retry_at.is_(None)
-                                | (IngestionJob.next_retry_at <= func.now())
-                            )
-                        )
-                        | (
-                            (IngestionJob.status == JobStatus.RUNNING.value)
-                            & (
-                                IngestionJob.lease_expires_at.is_(None)
-                                | (IngestionJob.lease_expires_at < func.now())
-                            )
-                        ),
-                    )
-                    .order_by(IngestionJob.priority, IngestionJob.created_at, IngestionJob.id)
-                    .limit(1)
-                    .with_for_update(skip_locked=True)
-                )
-            ).scalar_one_or_none()
-            if job is None:
-                return None
-            if job.status == JobStatus.RUNNING:
-                recoveries = int((job.result_summary or {}).get("lease_recoveries", 0)) + 1
-                job.result_summary = {**(job.result_summary or {}), "lease_recoveries": recoveries}
-                jobs._event(
-                    session,
-                    job,
-                    JobEventType.WARNING,
-                    message="lease expired; job taken over",
-                    details={"lease_recoveries": recoveries},
-                )
-                if recoveries > MAX_LEASE_RECOVERIES:
-                    job.lease_expires_at = None
-                    await jobs.fail_job(
-                        session,
-                        None,
-                        job.id,
-                        error_code="lease_recovery_limit",
-                        error_message="The job was abandoned by workers too many times.",
-                    )
-                    log_event("extraction.lease_recovery_limit", job_id=str(job.id))
-                    return None
-                job.worker_id = self.worker_id
-            else:
-                await jobs.start_job(session, None, job.id, worker_id=self.worker_id)
-            job.lease_expires_at = await session.scalar(select(func.now() + self._lease))
-            job.heartbeat_at = await session.scalar(select(func.now()))
-            return job.id
-
-    async def _checkpoint(self, session: AsyncSession, job_id: uuid.UUID) -> IngestionJob:
-        """Lock the job, prove ownership (running, mine, unexpired lease), extend the lease."""
-        job = (
-            await session.execute(
-                select(IngestionJob)
-                .where(IngestionJob.id == job_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-        ).scalar_one_or_none()
-        owns = await session.scalar(
-            select(
-                (IngestionJob.status == JobStatus.RUNNING.value)
-                & (IngestionJob.worker_id == self.worker_id)
-                & (IngestionJob.lease_expires_at > func.now())
-            ).where(IngestionJob.id == job_id)
-        )
-        if job is None or not owns:
-            raise LeaseLost()
-        job.lease_expires_at = await session.scalar(select(func.now() + self._lease))
-        job.heartbeat_at = await session.scalar(select(func.now()))
-        return job
-
-    async def _hold(self, job_id: uuid.UUID) -> None:
-        async with self._sessions() as session, session.begin():
-            await self._checkpoint(session, job_id)
-
-    async def _with_heartbeat(self, job_id: uuid.UUID, work: Awaitable[T]) -> T:
-        """Await ``work`` while extending the lease; cancel it if the lease is lost."""
-        task = asyncio.ensure_future(work)
-        try:
-            while True:
-                done, _ = await asyncio.wait({task}, timeout=self._heartbeat)
-                if done:
-                    return task.result()
-                await self._hold(job_id)
-        except BaseException:
-            task.cancel()
-            with contextlib.suppress(BaseException):
-                await task
-            raise
-
-    # --- Entry points ---------------------------------------------------------------------
-
-    async def run_once(self) -> uuid.UUID | None:
-        job_id = await self.claim()
-        if job_id is not None:
-            await self.run_job(job_id)
-        return job_id
-
-    async def run_forever(self, *, poll_seconds: float, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            try:
-                job_id = await self.run_once()
-            except Exception:
-                logger.exception("extraction.loop_error")
-                job_id = None
-            if job_id is None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), timeout=poll_seconds)
-
-    async def run_job(self, job_id: uuid.UUID) -> None:
-        log_event("extraction.job_started", job_id=str(job_id))
-        try:
-            with tempfile.TemporaryDirectory(prefix="dsh-extract-in-") as workdir:
-                await self._process(job_id, Path(workdir))
-        except LeaseLost:
-            log_event("extraction.lease_lost", job_id=str(job_id))
-        except JobFailure as failure:
-            await self._fail(job_id, failure)
-        except Exception:
-            logger.exception("extraction.worker_error", extra={"job_id": str(job_id)})
-            await self._fail(job_id, JobFailure("worker_error", "Unexpected worker error.", retryable=True))
 
     # --- Processing -----------------------------------------------------------------------
 
-    async def _process(self, job_id: uuid.UUID, workdir: Path) -> None:
+    async def _process(self, job_id: uuid.UUID) -> None:
+        with tempfile.TemporaryDirectory(prefix="dsh-extract-in-") as workdir:
+            await self._process_in(job_id, Path(workdir))
+
+    async def _process_in(self, job_id: uuid.UUID, workdir: Path) -> None:
         async with self._sessions() as session:
             job = await session.get(IngestionJob, job_id)
             if job is None:
@@ -853,36 +713,26 @@ class ExtractionWorker:
         extraction: KnowledgeExtraction | None = None,
         item: _Input | None = None,
     ) -> None:
-        try:
-            async with self._sessions() as session, session.begin():
-                job = await self._checkpoint(session, job_id)
-                if extraction is not None:
-                    session.add(extraction)
-                    await session.flush()
-                await jobs.fail_job(
-                    session, None, job_id, error_code=failure.code, error_message=failure.message
+        """Fail the job (shared, fenced); also record the failed extraction row and audit it."""
+
+        async def record(session: AsyncSession, job: IngestionJob, retried: bool) -> None:
+            if extraction is not None:
+                session.add(extraction)
+                await session.flush()
+            if item is not None:
+                entity, entity_id = self._audit_target(item)
+                record_knowledge_event(
+                    session,
+                    "extraction.failed",
+                    entity,
+                    entity_id,
+                    actor_id=None,
+                    new_values={
+                        "job_id": job_id,
+                        "error_code": failure.code,
+                        "extraction_id": extraction.id if extraction is not None else None,
+                        "retry_scheduled": retried,
+                    },
                 )
-                retried = False
-                if failure.retryable and job.retry_count < job.max_retries:
-                    delay = min(self._retry_base * (2**job.retry_count), RETRY_MAX_SECONDS)
-                    await jobs.retry_job(session, None, job_id, delay=timedelta(seconds=delay))
-                    retried = True
-                if item is not None:
-                    entity, entity_id = self._audit_target(item)
-                    record_knowledge_event(
-                        session,
-                        "extraction.failed",
-                        entity,
-                        entity_id,
-                        actor_id=None,
-                        new_values={
-                            "job_id": job_id,
-                            "error_code": failure.code,
-                            "extraction_id": extraction.id if extraction is not None else None,
-                            "retry_scheduled": retried,
-                        },
-                    )
-        except LeaseLost:
-            log_event("extraction.lease_lost", job_id=str(job_id))
-            return
-        log_event("extraction.job_failed", job_id=str(job_id), code=failure.code, retry_scheduled=retried)
+
+        await super()._fail(job_id, failure, hook=record)

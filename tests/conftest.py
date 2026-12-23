@@ -57,6 +57,15 @@ os.environ.update(
         "DATABASE_CONNECT_TIMEOUT_SECONDS": "3",
         "READINESS_CHECK_TIMEOUT_SECONDS": "3",
         "LLM_API_KEY": "",
+        # Stage 3.6: a developer's .env may configure a local model (huggingface_local); tests
+        # never load a model or fetch a tokenizer: no provider, bundled tokenizer, offline hub.
+        "EMBEDDING_PROVIDER": "",
+        "EMBEDDING_MODEL": "",
+        "EMBEDDING_DIMENSIONS": "",
+        "EMBEDDING_MODEL_REVISION": "",
+        "EMBEDDING_API_KEY": "",
+        "EMBEDDING_ALLOW_DOWNLOAD": "false",
+        "CHUNK_TOKENIZER": "tiktoken/cl100k_base",
         # TestClient talks plain http to "testserver": a Secure cookie would never be sent back.
         "COOKIE_SECURE": "false",
     }

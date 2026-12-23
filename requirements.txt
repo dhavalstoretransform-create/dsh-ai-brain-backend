@@ -13,3 +13,4 @@ qdrant-client==1.20.1
 httpx==0.29.0  # crawler HTTP client (already installed via qdrant-client; now a direct dependency)
 pypdf==7.4.2  # PDF text extraction (pure Python, BSD; Stage 3.5)
 python-docx==1.2.0  # DOCX text extraction (MIT; pulls in lxml; Stage 3.5)
+tiktoken==0.14.0  # exact token counts for chunking (MIT; vocabulary bundled, no download; Stage 3.6)

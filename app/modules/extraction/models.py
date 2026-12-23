@@ -28,6 +28,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -112,6 +113,8 @@ class KnowledgeExtraction(UUIDPrimaryKeyMixin, Base):
             ["knowledge_document_versions.id", "knowledge_document_versions.document_id"],
             ondelete="RESTRICT",
         ),
+        # Stage 3.6: target of the chunking-run FK that keeps a run on its own version's extraction.
+        UniqueConstraint("id", "version_id", name="uq_knowledge_extractions_id_version_id"),
         # Idempotent reuse: the same input processed by the same extractor and normaliser
         # versions has one usable result per version / page.
         Index(

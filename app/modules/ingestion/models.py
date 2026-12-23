@@ -112,6 +112,25 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 "AND version_id IS NOT NULL"
             ),
         ),
+        # Stage 3.6: at most one active chunking job and one active embedding job per version.
+        Index(
+            "uq_ingestion_jobs_active_chunking_version",
+            "version_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'chunking' AND status IN ('pending', 'queued', 'running') "
+                "AND version_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_ingestion_jobs_active_embedding_version",
+            "version_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'embedding' AND status IN ('pending', 'queued', 'running') "
+                "AND version_id IS NOT NULL"
+            ),
+        ),
         Index(
             "uq_ingestion_jobs_active_extraction_page",
             "page_id",

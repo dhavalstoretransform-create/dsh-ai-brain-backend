@@ -17,6 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.database.session import Database
 from app.modules.authentication.principal import AuthenticatedUser
+from app.modules.chunking.models import KnowledgeChunkingRun
+from app.modules.extraction.models import KnowledgeExtraction
+from app.modules.ingestion.models import IngestionJob
 from app.modules.knowledge import service
 from app.modules.knowledge.constants import ApprovalStatus, VersionStatus
 from app.modules.knowledge.models import (
@@ -29,6 +32,7 @@ from app.modules.knowledge.models import (
 from app.modules.users.permissions import Permissions
 
 KMS_TABLES = (
+    "knowledge_chunk_embeddings, knowledge_embedding_runs, knowledge_chunking_runs, "
     "knowledge_extractions, ingestion_job_events, ingestion_jobs, knowledge_audit_logs, "
     "knowledge_document_taxonomies, knowledge_taxonomies, knowledge_source_references, "
     "knowledge_agent_access, knowledge_agents, "
@@ -143,13 +147,96 @@ async def approved_version(
     return version
 
 
+async def make_chunking_run(
+    session: AsyncSession, version: KnowledgeDocumentVersion, chunk_count: int = 0, **overrides: Any
+) -> KnowledgeChunkingRun:
+    """A succeeded extraction plus a current chunking run for ``version`` (Stage 3.6 schema).
+
+    Chunks must belong to a chunking run, so tests that only need chunk rows build this minimal,
+    constraint-valid provenance chain (job -> extraction -> run) instead of running the workers.
+    """
+    document = await session.get(KnowledgeDocument, version.document_id)
+    assert document is not None
+    now = datetime.now(UTC)
+    job = IngestionJob(
+        job_type="chunking",
+        status="succeeded",
+        source_id=document.source_id,
+        document_id=version.document_id,
+        version_id=version.id,
+        started_at=now,
+        finished_at=now,
+    )
+    session.add(job)
+    await session.flush()
+    marker = uuid.uuid4().hex
+    extraction = KnowledgeExtraction(
+        job_id=job.id,
+        source_id=document.source_id,
+        document_id=version.document_id,
+        version_id=version.id,
+        input_kind="document_version",
+        input_format="txt",
+        input_sha256=sha(marker),
+        input_size=1,
+        extractor="txt",
+        extractor_version="1",
+        engine="test",
+        normalizer_version="1",
+        quality_version="1",
+        status="succeeded",
+        storage_provider="local",
+        raw_text_key=f"test/{marker}/raw.txt",
+        raw_text_sha256=sha(f"{marker}-raw"),
+        raw_text_bytes=1,
+        normalized_text_key=f"test/{marker}/normalized.txt",
+        normalized_text_sha256=sha(f"{marker}-normalized"),
+        normalized_text_bytes=1,
+        metadata_key=f"test/{marker}/metadata.json",
+        metadata_sha256=sha(f"{marker}-metadata"),
+        metadata_bytes=2,
+    )
+    session.add(extraction)
+    await session.flush()
+    values: dict[str, Any] = {
+        "job_id": job.id,
+        "source_id": document.source_id,
+        "document_id": version.document_id,
+        "version_id": version.id,
+        "extraction_id": extraction.id,
+        "strategy": "structure_recursive",
+        "strategy_version": "1.0",
+        "tokenizer": "tiktoken/cl100k_base",
+        "config": {},
+        "config_hash": sha(marker),
+        "chunk_count": chunk_count,
+        "embeddable_count": chunk_count,
+        "parent_count": 0,
+        "total_tokens": 4 * chunk_count,
+        "offsets_reliable": True,
+    }
+    run = KnowledgeChunkingRun(**(values | overrides))
+    session.add(run)
+    await session.flush()
+    return run
+
+
 async def add_chunks(
-    session: AsyncSession, version: KnowledgeDocumentVersion, count: int = 2, *, indexed: bool = True
+    session: AsyncSession,
+    version: KnowledgeDocumentVersion,
+    count: int = 2,
+    *,
+    indexed: bool = True,
+    run: KnowledgeChunkingRun | None = None,
 ) -> list[KnowledgeChunk]:
+    if run is None:
+        run = await make_chunking_run(session, version, count)
     chunks = [
         KnowledgeChunk(
             document_id=version.document_id,
             version_id=version.id,
+            chunking_run_id=run.id,
+            chunk_type="text",
             chunk_index=i,
             content=f"chunk {i} of {version.id}",
             content_hash=sha(f"{version.id}-{i}"),

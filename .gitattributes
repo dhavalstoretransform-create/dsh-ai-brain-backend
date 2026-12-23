@@ -1,2 +1,5 @@
 # Shell scripts run inside Linux containers: keep LF line endings on every OS.
 *.sh text eol=lf
+
+# Bundled tokenizer vocabulary: byte-exact (verified by SHA-256 at load time).
+*.tiktoken -text

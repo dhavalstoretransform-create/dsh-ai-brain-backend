@@ -40,7 +40,7 @@ CRAWL_TABLES = {
 }
 EXTRACTION_TABLES = {"knowledge_extractions"}
 LATER_TABLES = CRAWL_TABLES | EXTRACTION_TABLES
-HEAD = "0006_content_extraction"
+HEAD = "0007_chunking_embeddings"
 CRAWL = "0005_website_crawling"
 SEED = "0004_kms_seed"
 
@@ -227,3 +227,128 @@ def test_0006_downgrade_refuses_while_jobs_are_pending(clean_head: Settings) -> 
         assert EXTRACTION_TABLES <= _tables(s)
     finally:
         _query(s, "DELETE FROM ingestion_jobs WHERE id = :id", id=job_id)
+
+
+# --- 0007 chunking and embeddings ----------------------------------------------------------------
+
+EXTRACTION = "0006_content_extraction"
+CHUNKING_TABLES = {"knowledge_chunking_runs", "knowledge_embedding_runs", "knowledge_chunk_embeddings"}
+_CHUNK_COLUMNS = (
+    "SELECT column_name FROM information_schema.columns WHERE table_name = 'knowledge_chunks' "
+    "AND column_name IN ('chunking_run_id', 'chunk_type', 'parent_chunk_id', 'page_start', 'page_end') "
+    "ORDER BY 1"
+)
+_CHUNK_CONSTRAINTS = (
+    "SELECT conname FROM pg_constraint WHERE conrelid = 'knowledge_chunks'::regclass "
+    "AND conname LIKE 'uq_knowledge_chunks_%' ORDER BY 1"
+)
+
+
+def _approved_version(settings: Settings) -> uuid.UUID:
+    """An approved version (the chunk trigger requires one), built with the Stage 3.1 services."""
+    from tests.integration.kms_fixtures import approved_version, make_actor, make_document, make_source
+
+    async def run() -> uuid.UUID:
+        database = Database(settings)
+        try:
+            async with database.session_factory() as session:
+                actor = await make_actor(session)
+                document = await make_document(session, (await make_source(session)).id)
+                version = await approved_version(session, actor, document.id)
+                await session.commit()
+                return version.id
+        finally:
+            await database.dispose()
+
+    return asyncio.run(run())
+
+
+def _add_chunk_at_head(settings: Settings) -> None:
+    from app.modules.knowledge.models import KnowledgeDocumentVersion
+    from tests.integration.kms_fixtures import add_chunks
+
+    version_id = _approved_version(settings)
+
+    async def run() -> None:
+        database = Database(settings)
+        try:
+            async with database.session_factory() as session:
+                version = await session.get(KnowledgeDocumentVersion, version_id)
+                assert version is not None
+                await add_chunks(session, version, 1, indexed=False)
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def test_0007_adds_chunking_schema_and_downgrade_restores_stage_3_5(clean_head: Settings) -> None:
+    s = clean_head
+    assert CHUNKING_TABLES <= _tables(s)
+    assert _query(s, _CHUNK_COLUMNS) == [
+        ("chunk_type",),
+        ("chunking_run_id",),
+        ("page_end",),
+        ("page_start",),
+        ("parent_chunk_id",),
+    ]
+    assert ("uq_knowledge_chunks_run_chunk_index",) in _query(s, _CHUNK_CONSTRAINTS)
+    triggers = _query(
+        s,
+        "SELECT tgrelid::regclass::text, tgname FROM pg_trigger "
+        "WHERE tgrelid::regclass::text IN ('knowledge_chunking_runs', 'knowledge_embedding_runs', "
+        "'knowledge_chunk_embeddings') AND NOT tgisinternal ORDER BY 1",
+    )
+    assert triggers == [
+        ("knowledge_chunk_embeddings", "trg_knowledge_chunk_embeddings_append_only"),
+        ("knowledge_chunking_runs", "trg_knowledge_chunking_runs_protect"),
+        ("knowledge_embedding_runs", "trg_knowledge_embedding_runs_protect"),
+    ]
+
+    command.downgrade(_config(), EXTRACTION)
+    try:
+        assert _revision(s) == EXTRACTION
+        assert not (CHUNKING_TABLES & _tables(s))
+        assert _query(s, _CHUNK_COLUMNS) == []
+        assert ("uq_knowledge_chunks_version_id_chunk_index",) in _query(
+            s, _CHUNK_CONSTRAINTS
+        )  # Stage 3.1 rule
+        assert EXTRACTION_TABLES <= _tables(s)
+    finally:
+        command.upgrade(_config(), "head")
+    assert _revision(s) == HEAD and CHUNKING_TABLES <= _tables(s)
+
+
+def test_0007_downgrade_refuses_while_chunks_exist(clean_head: Settings) -> None:
+    s = clean_head
+    _add_chunk_at_head(s)
+    try:
+        with pytest.raises(RuntimeError, match="knowledge_chunks has 1 row"):
+            command.downgrade(_config(), EXTRACTION)
+        assert _revision(s) == HEAD  # nothing changed
+        assert CHUNKING_TABLES <= _tables(s)
+        assert _query(s, "SELECT count(*) FROM knowledge_chunks") == [(1,)]
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+
+
+def test_0007_upgrade_refuses_while_stage_3_1_chunks_exist(clean_head: Settings) -> None:
+    s = clean_head
+    version_id = _approved_version(s)
+    command.downgrade(_config(), EXTRACTION)
+    try:
+        _query(
+            s,
+            "INSERT INTO knowledge_chunks (id, document_id, version_id, chunk_index, content, content_hash) "
+            "SELECT gen_random_uuid(), document_id, id, 0, 'legacy', repeat('a', 64) "
+            "FROM knowledge_document_versions WHERE id = :id",
+            id=version_id,
+        )
+        with pytest.raises(RuntimeError, match="knowledge_chunks has 1 row"):
+            command.upgrade(_config(), "head")
+        assert _revision(s) == EXTRACTION  # the legacy chunk was not touched
+        assert _query(s, "SELECT content FROM knowledge_chunks") == [("legacy",)]
+    finally:
+        _query(s, f"TRUNCATE {', '.join(sorted(KMS_TABLE_SET - CHUNKING_TABLES))} CASCADE")  # 0006 tables
+        command.upgrade(_config(), "head")

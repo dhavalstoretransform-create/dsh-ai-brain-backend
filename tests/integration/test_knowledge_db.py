@@ -8,6 +8,7 @@ from sqlalchemy import delete, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.chunking.models import KnowledgeChunkingRun
 from app.modules.ingestion.models import IngestionJob, IngestionJobEvent
 from app.modules.knowledge.models import (
     KnowledgeAgent,
@@ -28,6 +29,7 @@ from tests.integration.kms_fixtures import (
     approved_version,
     make_actor,
     make_agent,
+    make_chunking_run,
     make_document,
     make_source,
     sha,
@@ -206,7 +208,7 @@ async def test_storage_reference_is_validated(kms_session: AsyncSession) -> None
     await kms_session.flush()
 
 
-async def test_chunks_unique_per_version_and_need_an_approved_version(kms_session: AsyncSession) -> None:
+async def test_chunks_unique_per_run_and_need_an_approved_version(kms_session: AsyncSession) -> None:
     actor = await make_actor(kms_session)
     document = await make_document(kms_session, (await make_source(kms_session)).id)
     kms_session.add(
@@ -218,35 +220,53 @@ async def test_chunks_unique_per_version_and_need_an_approved_version(kms_sessio
             select(KnowledgeDocumentVersion).where(KnowledgeDocumentVersion.document_id == document.id)
         )
     ).scalar_one()
+    unapproved_run = await make_chunking_run(kms_session, unapproved)
 
-    def chunk(version: KnowledgeDocumentVersion, index: int, **extra: Any) -> KnowledgeChunk:
-        return KnowledgeChunk(
-            document_id=version.document_id,
-            version_id=version.id,
-            chunk_index=index,
-            content="text",
-            content_hash=sha(f"{version.id}{index}{extra}"),
-            **extra,
-        )
+    def chunk(
+        version: KnowledgeDocumentVersion, run: KnowledgeChunkingRun, index: int, **extra: Any
+    ) -> KnowledgeChunk:
+        values: dict[str, Any] = {
+            "document_id": version.document_id,
+            "version_id": version.id,
+            "chunking_run_id": run.id,
+            "chunk_index": index,
+            "chunk_type": "text",
+            "content": "text",
+            "content_hash": sha(f"{version.id}{index}{extra}"),
+        }
+        return KnowledgeChunk(**(values | extra))
 
-    await _rejects(kms_session, chunk(unapproved, 0))  # trigger: version not approved
+    await _rejects(kms_session, chunk(unapproved, unapproved_run, 0))  # trigger: version not approved
 
     version = await approved_version(kms_session, actor, document.id, "approved")
-    first = chunk(version, 0, qdrant_point_id=uuid.uuid4())
+    run = await make_chunking_run(kms_session, version)
+    first = chunk(version, run, 0, qdrant_point_id=uuid.uuid4())
     kms_session.add(first)
     await kms_session.flush()
-    await _rejects(kms_session, chunk(version, 0))  # duplicate (version_id, chunk_index)
-    await _rejects(kms_session, chunk(version, 1, qdrant_point_id=first.qdrant_point_id))  # duplicate point
-    await _rejects(kms_session, chunk(version, 2, indexing_status="indexed"))  # indexed without a point
-    await _rejects(kms_session, chunk(version, 3, token_count=-1))
+    await _rejects(kms_session, chunk(version, run, 0))  # duplicate (chunking_run_id, chunk_index)
+    await _rejects(kms_session, chunk(version, run, 1, qdrant_point_id=first.qdrant_point_id))  # dup point
+    await _rejects(kms_session, chunk(version, run, 2, indexing_status="indexed"))  # indexed, no point
+    await _rejects(kms_session, chunk(version, run, 3, token_count=-1))
+    # Stage 3.6 structure checks.
+    await _rejects(kms_session, chunk(version, run, 4, chunk_type="paragraph"))
+    await _rejects(kms_session, chunk(version, run, 5, page_start=3, page_end=2))
+    await _rejects(kms_session, chunk(version, run, 6, page_start=0, page_end=1))
+    self_id = uuid.uuid4()
+    await _rejects(kms_session, chunk(version, run, 7, id=self_id, parent_chunk_id=self_id))
+    await _rejects(kms_session, chunk(version, run, 8, chunk_type="section", parent_chunk_id=first.id))
+    # The parent must be a chunk of the same run.
+    other_run = await make_chunking_run(
+        kms_session, version, status="superseded", superseded_at=text("now()")
+    )
+    await _rejects(kms_session, chunk(version, other_run, 0, parent_chunk_id=first.id))
+    # The run must belong to the chunk's version.
+    await _rejects(kms_session, chunk(version, unapproved_run, 10))
+    # The same index in a different run of the same version is allowed (history is kept per run).
+    kms_session.add(chunk(version, other_run, 0))
+    await kms_session.flush()
     # A chunk's (version, document) pair must match the version's document.
     other = await make_document(kms_session, (await make_source(kms_session)).id)
-    await _rejects(
-        kms_session,
-        KnowledgeChunk(
-            document_id=other.id, version_id=version.id, chunk_index=9, content="x", content_hash=sha("x")
-        ),
-    )
+    await _rejects(kms_session, chunk(version, run, 9, document_id=other.id))
 
 
 async def test_chunk_content_is_immutable_and_active_chunks_cannot_be_deleted(
