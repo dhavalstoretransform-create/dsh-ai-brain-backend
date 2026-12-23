@@ -37,6 +37,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
+        # A rejected value is never echoed in the error (it may be a secret or a URL with a password).
+        hide_input_in_errors=True,
     )
 
     # --- Application ---------------------------------------------------------
@@ -170,6 +172,20 @@ class Settings(BaseSettings):
     INDEXING_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
     INDEXING_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
 
+    # --- Stage 3.8.2: retrieval audit (knowledge_retrieval_events) ---
+    # Queries are never stored: only HMAC-SHA256(key, query) and the query's length. The key comes
+    # from the environment only, at least 32 characters. Rows record the key id, so the key can be
+    # rotated: set a new RETRIEVAL_AUDIT_HMAC_KEY / _KEY_ID and move the old pair into
+    # RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS ("id:key,id:key") to keep matching older digests.
+    RETRIEVAL_AUDIT_HMAC_KEY: SecretStr | None = None
+    RETRIEVAL_AUDIT_HMAC_KEY_ID: str = Field(default="k1", pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+    RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS: SecretStr | None = None
+    # True: a retrieval request cannot be served without its audit row (fail closed when no key).
+    RETRIEVAL_AUDIT_REQUIRED: bool = True
+    # Rows are append-only for this many days, then removable only by the controlled purge
+    # (python -m scripts.purge_retrieval_events). The database refuses anything under 30 days.
+    RETRIEVAL_AUDIT_RETENTION_DAYS: int = Field(default=90, ge=30, le=3650)
+
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
@@ -194,6 +210,23 @@ class Settings(BaseSettings):
     LOGIN_FAILURE_WINDOW_SECONDS: int = Field(default=900, ge=60, le=86_400)
     LOGIN_MAX_FAILURES_PER_EMAIL: int = Field(default=5, ge=1, le=100)
     LOGIN_MAX_FAILURES_PER_IP: int = Field(default=30, ge=1, le=10_000)
+
+    @field_validator("RETRIEVAL_AUDIT_HMAC_KEY")
+    @classmethod
+    def _check_hmac_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("RETRIEVAL_AUDIT_HMAC_KEY must be at least 32 characters")
+        return value
+
+    @field_validator("RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS")
+    @classmethod
+    def _check_previous_keys(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return value
+        from app.modules.retrieval.hashing import parse_previous_keys
+
+        parse_previous_keys(value.get_secret_value())  # raises ValueError without echoing a key
+        return value
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -245,7 +278,14 @@ class Settings(BaseSettings):
         if not loopback and self.QDRANT_API_KEY is None:
             raise ValueError("QDRANT_API_KEY is required for a Qdrant server that is not on this machine")
 
-    @field_validator("QDRANT_API_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY", mode="before")
+    @field_validator(
+        "QDRANT_API_KEY",
+        "LLM_API_KEY",
+        "EMBEDDING_API_KEY",
+        "RETRIEVAL_AUDIT_HMAC_KEY",
+        "RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS",
+        mode="before",
+    )
     @classmethod
     def _empty_secret_is_none(cls, value: object) -> object:
         # An empty "QDRANT_API_KEY=" line in .env means "not set", not an empty key.

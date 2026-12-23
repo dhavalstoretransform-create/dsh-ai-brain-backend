@@ -1,35 +1,30 @@
-# Stage 3.8.2 B1 – Agent Authorisation Design
+# Stage 3.8.2 Part B – Agent Authorisation
 
-**Status: design for review. Nothing here is implemented.** There is no migration 0009, no agent
-administration API, and no change to `set_agent_access` or `set_agent_active` in the codebase.
-Implementation needs the owner's approval of this document.
+**Status: implemented and tested on the local `*_test` database. Migration 0009 has not been
+applied to Neon.** All five agents (OWNER, LEARNING, COACHING, PLATFORM, SALES) stay inactive. No
+role mapping and no access rule is created by the migration or by any code path. Every one is an
+owner decision, made through the API below.
 
-## 1. Goal
+The B1 design (Part A) left four open questions. The owner's decisions (Part B spec, D1–D7) replace
+them, as follows.
 
-Before Stage 3.8.3 serves retrieval, the platform needs three things it does not have:
-1. a record of **which users may use which agent** (today any `knowledge.read` holder could call
-   any agent once retrieval exists);
-2. an **administration path** for the owner to activate agents and set their ceiling, rules and
-   role mappings (today only service functions exist, and they need only `agents.manage`);
-3. a **retrieval log** that supports audit and abuse review without storing what users asked.
+## 1. Decisions
 
-Non-goals: no grants, no activations, no role mappings, no per-agent source choices. Those are the
-owner's decisions (D7), made through the API once it exists.
+| # | Decision | Where |
+|---|---|---|
+| D1 | User roles are mapped to agents in a PostgreSQL table, `knowledge_agent_roles`. | migration 0009, `KnowledgeAgentRole` |
+| D2 | Retrieval keeps `knowledge.read`. There is no `knowledge.retrieve` permission. | `agent_policy.authorize_agent_use` |
+| D3 | Activation needs every prerequisite (§4). | `agent_policy.activation_problems` |
+| D4 | Changes that widen access need `agents.manage` **and** `knowledge.approve`. Changes that narrow it need `agents.manage` only (§3). | `knowledge.agents`, `knowledge.service` |
+| D5 | Queries are recorded as HMAC-SHA256 hex plus key id plus character count, never as text. A missing key fails closed. | `retrieval.hashing`, `retrieval.audit` |
+| D6 | Retrieval events are append-only for 90 days by default (configurable, at least 30). After that only the controlled purge can remove them. | trigger in 0009, `scripts/purge_retrieval_events.py` |
+| D7 | `super_admin` gets no implicit agent access. It needs an explicit mapping like any other role. | `authorize_agent_use` |
 
-## 2. Decisions
+With the seeded roles, `owner` and `super_admin` hold both permissions. `admin` holds only
+`agents.manage`, so an administrator can always make an agent safer but never widen what it reaches.
+`coach` and `member` cannot administer agents.
 
-| # | Decision |
-|---|---|
-| D3 | Map user roles to agents in a PostgreSQL table, `knowledge_agent_roles`, not in `AgentRegistry` configuration. |
-| D4 | Retrieval keeps `knowledge.read`. No `knowledge.retrieve` permission. |
-| D5 | `agents.manage` **and** `knowledge.approve` for: activating an agent, raising its sensitivity ceiling, granting metadata / retrieve / full access, adding a role mapping. `agents.manage` alone for safety reductions: deactivating, lowering the ceiling, deny rules, removing a rule, removing a role mapping. |
-| D6 | The retrieval log stores the query's SHA-256 and character length only, never its text. |
-| D7 | Which roles, sources and ceiling each agent gets is the owner's decision. None is pre-set. |
-
-With the seeded roles, `owner` and `super_admin` hold both permissions; `admin` holds only
-`agents.manage`, so an administrator can always make an agent safer but never widen it.
-
-## 3. Data model (migration 0009, additive, no seed)
+## 2. Data model (migration `0009_agent_authorization`, additive, no seed)
 
 ### `knowledge_agent_roles`
 
@@ -37,13 +32,13 @@ With the seeded roles, `owner` and `super_admin` hold both permissions; `admin` 
 |---|---|---|
 | `id` | uuid PK | |
 | `agent_id` | uuid FK `knowledge_agents` ON DELETE CASCADE | |
-| `role_id` | uuid FK `roles` ON DELETE RESTRICT, indexed | a role in use by an agent cannot be dropped silently |
+| `role_id` | uuid FK `roles` ON DELETE RESTRICT, indexed | a role in use by an agent cannot be dropped |
 | `reason` | text, default `''` | |
 | `granted_by_id` | uuid FK `users` ON DELETE SET NULL | |
 | `created_at` | timestamptz default `now()` | |
 
-Unique `(agent_id, role_id)`. Empty after migration. **No mapping means no user may use the agent**,
-whatever its access rules say.
+The pair `(agent_id, role_id)` is unique (`uq_knowledge_agent_roles_agent_role`), so a mapping can
+never be duplicated. The table is empty after migration. **With no mapping, no user can use the agent.**
 
 ### `knowledge_retrieval_events` (append-only)
 
@@ -52,104 +47,167 @@ whatever its access rules say.
 | `id` | uuid PK | |
 | `created_at` | timestamptz default `clock_timestamp()` | |
 | `user_id` | uuid FK `users` ON DELETE SET NULL | |
-| `agent_id` | uuid FK `knowledge_agents` ON DELETE RESTRICT | nullable: the request may name no valid agent |
-| `endpoint` | `search` \| `context` | |
-| `collection_id` | uuid FK `knowledge_vector_collections` RESTRICT | nullable |
-| `query_sha256` | char(64) hex, nullable | D6 |
-| `query_chars` | int ≥ 0 | D6 |
+| `agent_id` | uuid FK `knowledge_agents` ON DELETE RESTRICT, nullable | |
+| `endpoint` | `search` \| `context` | check |
+| `collection_id` | uuid FK `knowledge_vector_collections` RESTRICT, nullable | |
+| `query_hmac` | char(64) lowercase hex, nullable | check format |
+| `query_key_id` | varchar(32), nullable | check format; null exactly when `query_hmac` is null |
+| `query_chars` | int ≥ 0 | |
 | `k`, `candidate_count`, `authorized_count`, `returned_count` | int ≥ 0 | check: returned ≤ authorised ≤ candidates |
-| `returned_chunk_ids` | uuid[], at most 20 | ids only |
+| `returned_chunk_ids` | uuid[], at most 20, at most `returned_count` | ids only |
 | `latency_ms` | int ≥ 0 | |
-| `outcome` | `ok` \| `denied` \| `rate_limited` \| `unavailable` \| `invalid` | |
+| `outcome` | `ok` \| `denied` \| `rate_limited` \| `unavailable` \| `invalid` | check |
 
-Indexes `(agent_id, created_at)` and `(user_id, created_at)`. UPDATE and DELETE refused by the
-existing `kms_append_only('user_id')` trigger function (only the FK may clear `user_id` when the
-user is deleted). There is no column for query text, chunk text or vectors.
+Indexes: `created_at`, `(agent_id, created_at)`, `(user_id, created_at)`. The table has no column
+for query text, chunk text or vectors.
 
-The hash is unsalted SHA-256 so identical queries can be grouped. Short, common queries can be
-guessed from it; if that is unacceptable, use HMAC-SHA-256 with a server secret instead (open
-question Q2).
+The trigger `trg_knowledge_retrieval_events_guard` (function `kms_retrieval_events_guard()`) runs
+BEFORE UPDATE OR DELETE:
+- **UPDATE** is refused, with one exception: the `users` foreign key may clear `user_id` when that
+  user is deleted, provided no other column changes.
+- **DELETE** is refused unless the transaction has set `dsh.retrieval_events_purge = 'on'` and
+  `dsh.retrieval_events_retention_days ≥ 30`, and the row is older than that period on the
+  database clock. If the flag is set but a row is still inside its period, the database raises
+  "still within its retention period".
 
-`downgrade()` refuses while either table has rows. Applied to the local test database only until
-the owner approves Neon.
+`downgrade()` refuses while either table has rows ("agent authorization data exists … Nothing was
+changed."). Only empty tables are dropped.
 
-## 4. Administration API
+## 3. Administration API
 
-Prefix `/api/v1/knowledge/agents`. `{agent_key}` is the registry key (`owner`) or agent code (`OWNER`).
+Prefix `/api/v1/knowledge/agents`. `{agent_key}` is the registry key (`owner`, `learning`,
+`coaching`, `platform`, `sales`). `{role_id}` is a role id; a role name is accepted too.
 
-| Method and path | `agents.manage` | `knowledge.approve` |
-|---|---|---|
-| `GET /`, `GET /{agent_key}` | ✓ | |
-| `POST /{agent_key}/activate` | ✓ | ✓ |
-| `POST /{agent_key}/deactivate` | ✓ | |
-| `PUT /{agent_key}/sensitivity-ceiling` | ✓ | when raising |
-| `GET /{agent_key}/access-rules` | ✓ | |
-| `PUT /{agent_key}/access-rules` (one source or one document) | ✓ | for metadata / retrieve / full |
-| `DELETE /{agent_key}/access-rules/{rule_id}` | ✓ | |
-| `GET /{agent_key}/roles` | ✓ | |
-| `PUT /{agent_key}/roles/{role_name}` | ✓ | ✓ |
-| `DELETE /{agent_key}/roles/{role_name}` | ✓ | |
+| Method and path | `agents.manage` | `knowledge.approve` | Success | Audit action |
+|---|---|---|---|---|
+| `GET /` | ✓ | | 200 | – |
+| `GET /{agent_key}` | ✓ | | 200 | – |
+| `POST /{agent_key}/activate` | ✓ | ✓ | 200; 409 if prerequisites unmet | `agent.activated`; `agent.activation_refused` |
+| `POST /{agent_key}/deactivate` | ✓ | | 200 | `agent.deactivated` |
+| `PUT /{agent_key}/sensitivity-ceiling` | ✓ | when raising | 200 | `agent.sensitivity_updated` |
+| `GET /{agent_key}/access-rules` | ✓ | | 200 | – |
+| `PUT /{agent_key}/access-rules` | ✓ | for metadata / retrieve / full | 201 created, 200 replaced | `agent_access.created` / `agent_access.updated` |
+| `DELETE /{agent_key}/access-rules/{rule_id}` | ✓ | | 204 | `agent_access.deleted` |
+| `GET /{agent_key}/roles` | ✓ | | 200 | – |
+| `PUT /{agent_key}/roles/{role_id}` | ✓ | ✓ | 201 created, 200 already mapped | `agent_role.granted` |
+| `DELETE /{agent_key}/roles/{role_id}` | ✓ | | 204 | `agent_role.revoked` |
 
 Behaviour:
-- Bodies forbid unknown fields; every change accepts an optional `reason` (≤ 500 characters).
+- `agents.manage` is checked by the route dependency. `knowledge.approve` is checked in
+  `app.modules.knowledge.agents` (and again in `knowledge.service.set_agent_access` and
+  `set_agent_active`) **before anything is written**. A refused request changes nothing and writes
+  no audit row. It is logged as `agent_admin.denied`, with ids only, as Stage 2 logs every 403.
+- Request bodies forbid unknown fields. Every change accepts an optional `reason` (at most 500
+  characters), which is recorded in the audit row.
 - Activate, deactivate, ceiling and role grant are idempotent: repeating the current state writes
-  nothing and no audit row.
+  nothing and returns 200.
 - `PUT access-rules` takes exactly one existing `source_id` or `document_id` and replaces that
-  target's rule; `expires_at` must be timezone-aware and in the future.
+  target's rule. `expires_at` must be timezone-aware and in the future. Validation errors return 422.
 - Removing a rule falls back to the next rule in precedence, or to default deny.
-- Activation has no further precondition: an active agent without an allowing rule and a role
-  mapping still serves nothing.
-- Responses never include document text.
+- A refused activation returns 409 `activation_prerequisites_not_met`. `details` lists each unmet
+  prerequisite. The refusal is audited in its own transaction after the refused one has been rolled back.
+- Responses describe configuration only: no document text, no chunk content, no secrets.
+- Each audit row (`knowledge_audit_logs`) records the actor, the agent (entity `agent`) or rule
+  (entity `agent_access`), the old and new values, the reason, the request id, the IP address and
+  the user agent.
 
-The same rules are enforced in the service layer, not only in route dependencies:
-`knowledge.service.set_agent_access` requires `knowledge.approve` for any level other than `deny`,
-and `set_agent_active(..., True)` requires it for activation. This tightens today's behaviour
-(both need only `agents.manage`); no application code path calls them today except tests.
+## 4. Activation prerequisites (D3)
 
-Audit (`knowledge_audit_logs`): `agent.activated`, `agent.deactivated`,
-`agent.sensitivity_ceiling_set`, `agent_role.granted`, `agent_role.revoked` (entity `agent`, so
-the existing entity-type check needs no change), `agent_access.set`, `agent_access.removed`
-(entity `agent_access`). Reasons are recorded when given.
+`activation_problems` returns, in this order:
 
-## 5. How Stage 3.8.3 uses it
+| Code | Met when |
+|---|---|
+| `no_role_mapping` | at least one role is mapped to the agent |
+| `no_access_rule` | at least one unexpired source or document rule exists whose target is usable (source not rejected or archived; document not archived, and its source usable) |
+| `no_content_rule` | at least one such rule grants `retrieve` or `full` (`metadata` gives nothing to retrieve) |
+| `invalid_sensitivity` | the ceiling is a known sensitivity level |
 
-For a search or context request by user U for agent A over collection C:
-1. U holds `knowledge.read` (D4), else 403.
-2. A exists and is active, and one of U's roles is mapped to A in `knowledge_agent_roles`, else
-   `denied` (the response does not reveal which check failed).
-3. The query is embedded in C's space; Qdrant is searched with payload pre-filters for efficiency only.
-4. Every hit is re-checked in PostgreSQL with `authorize_chunk_ids(session, A, ids, collection_id=C)`
-   (Part A: verified serving run, approvals, ceiling, rules, default deny).
-5. One `knowledge_retrieval_events` row is written for every request, including denied and failed ones.
+`GET /{agent_key}` returns `activation_prerequisites_met` and `activation_problems` for an inactive
+agent. Prerequisites are checked only at activation. Later changes (a rule expiring, a mapping being
+removed) do not deactivate the agent; they reduce what it serves, down to nothing.
 
-## 6. Rollout
+## 5. Agent use and content access
 
-1. Owner approves this design (and answers the open questions).
-2. Implement migration 0009, the service, the API and the service tightening; test against the
-   local `*_test` database only.
-3. Owner approves applying 0009 to the Neon development database.
-4. Owner makes each D7 decision through the API: per agent, which roles, which sources or
+`authorize_agent_use(session, user, agent_key)` is the check Stage 3.8.3 calls first. It raises the
+same 403 for every failure, so a caller learns nothing about agents they cannot use. It requires:
+
+1. the user holds `knowledge.read` (D2);
+2. the agent exists and is active;
+3. one of the user's roles is mapped to the agent. There is no exception for `super_admin` (D7).
+
+Content is then decided per chunk in PostgreSQL by `app.modules.knowledge.access` (unchanged in
+Part B):
+- default deny;
+- a document rule overrides a source rule;
+- expired rules authorise nothing;
+- restricted content needs a document-level rule;
+- the effective sensitivity of a chunk never exceeds the agent's ceiling;
+- only chunks of the version's verified indexing run are served.
+
+Qdrant payload filters are an optimisation, not an authorisation boundary.
+
+## 6. Retrieval audit (D5, D6)
+
+**Hashing.** `QueryHasher` computes `HMAC-SHA256(key, NFC(query))` and stores it as 64 hex
+characters, with the key id and the character count. Identical queries under one key share a
+digest, so repeated queries can be grouped without being readable.
+
+**Settings.** All come from the environment and have empty placeholders in `.env.example`:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `RETRIEVAL_AUDIT_HMAC_KEY` | none | at least 32 characters, `SecretStr` |
+| `RETRIEVAL_AUDIT_HMAC_KEY_ID` | `k1` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS` | none | `"id:key,id:key"`, `SecretStr` |
+| `RETRIEVAL_AUDIT_REQUIRED` | `true` | |
+| `RETRIEVAL_AUDIT_RETENTION_DAYS` | `90` | 30–3650 |
+
+**Rotation.** To rotate, set a new key and key id, and move the old pair into
+`RETRIEVAL_AUDIT_HMAC_PREVIOUS_KEYS`. `QueryHasher.matches(query, key_id, hmac)` still checks rows
+made under a previous key. The active id may not also be listed as a previous key.
+
+**Fail closed.** When the audit is required and no key is set, `record_retrieval_event` raises
+`AuditKeyMissingError` (503 `retrieval_audit_unavailable`), so retrieval cannot run unaudited. The
+application still starts; only retrieval refuses.
+
+**Secrecy.** Keys are `SecretStr`, hidden from `repr`, never returned, and never logged.
+Configuration errors name the setting, never its value: Settings now sets
+`hide_input_in_errors=True`, which also stops other rejected settings (for example a database URL)
+from being echoed.
+
+**Writing events.** `record_retrieval_event` is the only writer. It stores at most the first 20
+returned chunk ids, and the full count in `returned_count`.
+
+**Retention purge.** Run the operator script:
+
+```
+python -m scripts.purge_retrieval_events            # dry run: counts expired rows
+python -m scripts.purge_retrieval_events --delete   # deletes them
+```
+
+The script prints the database host and name only. In one transaction it computes the cutoff from
+the database clock (retention minus one minute of margin), sets the two transaction-local settings,
+deletes in batches of 5000, and switches the flag off. It records the purge in the Stage 2
+`audit_logs` table as `knowledge.retrieval_events_purged`, with the count, the period and the
+cutoff. No API route updates or deletes retrieval events. The trigger refuses any row inside its
+retention period even if the application code were wrong.
+
+## 7. Service-layer tightening
+
+- `knowledge.service.set_agent_access` now requires `knowledge.approve` for any level other than
+  `deny`. Its audit action is `agent_access.created` or `agent_access.updated` (previously
+  `agent_access.set`), and `old_values` now include the reason and the expiry.
+- `knowledge.service.set_agent_active(..., True)` now requires `knowledge.approve`, locks the agent,
+  and raises `ActivationRefusedError` if any prerequisite is unmet.
+
+No other application code calls these functions.
+
+## 8. Rollout
+
+1. Done: migration 0009, the service, the API and the tests, on the local `*_test` database only.
+2. Pending: the owner approves applying 0009 to the Neon development database, and sets
+   `RETRIEVAL_AUDIT_HMAC_KEY` in the deployment environment.
+3. Pending: the owner makes each decision through the API, per agent: which roles, which sources or
    documents at which level, which ceiling, and when to activate.
-
-A prototype of step 2 was written during this stage and removed from the repository
-before review. It is kept outside the repository, as a reference only, and is not part of this
-proposal unless approved.
-
-## 7. Test plan
-
-- Every route needs `agents.manage` (403 for `coach`).
-- Widening actions return 403 for `admin` and succeed for `owner`; reductions succeed for `admin`.
-- Rule validation (one target, target exists, aware future expiry, unknown fields 422);
-  replacement instead of duplication; removal falls back to default deny.
-- Idempotence writes no second row or audit entry.
-- Nothing activates or grants as a side effect (a rule never activates an agent).
-- Migration: tables empty after upgrade, no agent changed, no query-text column, events
-  append-only and bounded, downgrade refuses while rows exist, `alembic check` clean.
-
-## 8. Open questions for the owner
-
-- **Q1.** Should activation require at least one role mapping and one allowing rule, or stay
-  unconditional (an active agent with neither still serves nothing)?
-- **Q2.** Plain SHA-256 or keyed HMAC-SHA-256 for `query_sha256`?
-- **Q3.** Retention period for `knowledge_retrieval_events` (append-only rows grow without limit).
-- **Q4.** Should `super_admin` bypass role mappings for testing, or be mapped explicitly like any role?
+4. Stage 3.8.3: the retrieval endpoints call `authorize_agent_use`, `authorize_chunk_ids` and
+   `record_retrieval_event` for every request, including denied and failed ones.

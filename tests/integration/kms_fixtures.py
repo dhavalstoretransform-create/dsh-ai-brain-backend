@@ -35,6 +35,7 @@ from app.modules.knowledge.models import (
 from app.modules.users.permissions import Permissions
 
 KMS_TABLES = (
+    "knowledge_retrieval_events, knowledge_agent_roles, "
     "knowledge_indexing_runs, knowledge_vector_collections, "
     "knowledge_chunk_embeddings, knowledge_embedding_runs, knowledge_chunking_runs, "
     "knowledge_extractions, ingestion_job_events, ingestion_jobs, knowledge_audit_logs, "

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.client import ClientInfo
 from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError, PermissionDeniedError
 from app.modules.authentication.principal import AuthenticatedUser
+from app.modules.knowledge.agent_policy import ActivationRefusedError, activation_problems
 from app.modules.knowledge.audit import record_knowledge_event
 from app.modules.knowledge.constants import (
     VERSION_TRANSITIONS,
@@ -442,8 +443,14 @@ async def set_agent_access(
     expires_at: datetime | None = None,
     client: ClientInfo | None = None,
 ) -> KnowledgeAgentAccess:
-    """Create or replace the agent's rule for one source or one document."""
+    """Create or replace the agent's rule for one source or one document.
+
+    Stage 3.8.2 (D4): ``agents.manage`` always; a rule that grants anything (metadata, retrieve,
+    full) is an owner decision and also needs ``knowledge.approve``. A deny rule does not.
+    """
     _require(actor, Permissions.AGENTS_MANAGE)
+    if level != AccessLevel.DENY:
+        _require(actor, Permissions.KNOWLEDGE_APPROVE)
     if (source_id is None) == (document_id is None):
         raise InvalidInputError("target", "Give exactly one of source_id or document_id.")
     if await session.get(KnowledgeAgent, agent_id) is None:
@@ -455,7 +462,15 @@ async def set_agent_access(
     )
     statement = select(KnowledgeAgentAccess).where(KnowledgeAgentAccess.agent_id == agent_id, target)
     rule = (await session.execute(statement.with_for_update())).scalar_one_or_none()
-    old = {"access_level": rule.access_level, "expires_at": rule.expires_at} if rule else None
+    old = (
+        {
+            "access_level": rule.access_level,
+            "reason": rule.reason,
+            "expires_at": rule.expires_at.isoformat() if rule.expires_at else None,
+        }
+        if rule
+        else None
+    )
     if rule is None:
         rule = KnowledgeAgentAccess(agent_id=agent_id, source_id=source_id, document_id=document_id)
         session.add(rule)
@@ -467,7 +482,7 @@ async def set_agent_access(
     await session.refresh(rule, ["is_allowed"])
     record_knowledge_event(
         session,
-        "agent_access.set",
+        "agent_access.updated" if old is not None else "agent_access.created",
         AuditEntity.AGENT_ACCESS,
         rule.id,
         actor_id=actor.id,
@@ -478,6 +493,7 @@ async def set_agent_access(
             "source_id": source_id,
             "document_id": document_id,
             "access_level": level.value,
+            "reason": reason,
             "expires_at": expires_at.isoformat() if expires_at else None,
         },
     )
@@ -491,8 +507,23 @@ async def set_agent_active(
     active: bool,
     *,
     client: ClientInfo | None = None,
+    reason: str = "",
 ) -> None:
+    """Activate or deactivate an agent (Stage 3.8.2, D3/D4).
+
+    Deactivating needs ``agents.manage``. Activating also needs ``knowledge.approve`` and every
+    activation prerequisite (``agent_policy.activation_problems``); otherwise
+    ``ActivationRefusedError`` (409) is raised and nothing changes.
+    """
     _require(actor, Permissions.AGENTS_MANAGE)
+    if active:
+        _require(actor, Permissions.KNOWLEDGE_APPROVE)
+        agent = await session.get(KnowledgeAgent, agent_id, with_for_update=True)
+        if agent is None:
+            raise NotFoundError()
+        problems = await activation_problems(session, agent)
+        if problems:
+            raise ActivationRefusedError(problems)
     result = await session.execute(
         update(KnowledgeAgent)
         .where(KnowledgeAgent.id == agent_id)
@@ -508,5 +539,5 @@ async def set_agent_active(
         agent_id,
         actor_id=actor.id,
         client=client,
-        new_values={"is_active": active},
+        new_values={"is_active": active, **({"reason": reason} if reason else {})},
     )

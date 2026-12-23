@@ -455,6 +455,21 @@ class KnowledgeAgentAccess(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     granted_by_id: Mapped[uuid.UUID | None] = _actor()
 
 
+class KnowledgeAgentRole(UUIDPrimaryKeyMixin, Base):
+    """A user role allowed to use an agent (Stage 3.8.2, D1). Default deny: a user may use an
+    agent only through an explicit mapping of one of their roles; ``super_admin`` included (D7).
+    Mappings are created only through the agent administration API, never seeded."""
+
+    __tablename__ = "knowledge_agent_roles"
+    __table_args__ = (UniqueConstraint("agent_id", "role_id", name="uq_knowledge_agent_roles_agent_role"),)
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge_agents.id", ondelete="CASCADE"))
+    role_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("roles.id", ondelete="RESTRICT"), index=True)
+    reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    granted_by_id: Mapped[uuid.UUID | None] = _actor()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 # --- References, taxonomy, audit ----------------------------------------------------------------
 
 

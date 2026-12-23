@@ -31,6 +31,7 @@ class AuditEvent(StrEnum):  # values are event names, not secrets
     USER_DEACTIVATED = "users.deactivated"
     ROLES_ASSIGNED = "users.roles_assigned"
     ROLE_PERMISSIONS_CHANGED = "roles.permissions_changed"
+    RETRIEVAL_EVENTS_PURGED = "knowledge.retrieval_events_purged"  # Stage 3.8.2 retention purge
 
 
 def record_event(

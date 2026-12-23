@@ -1,5 +1,5 @@
 """KMS migrations 0003/0004 (plus 0005 crawl tables, 0006 content extraction, 0007 chunking and
-embeddings, 0008 Qdrant indexing): upgrade,
+embeddings, 0008 Qdrant indexing, 0009 agent authorization): upgrade,
 downgrade, seed idempotence, Stage 2 compatibility.
 
 Runs only against the local *_test database (guarded in tests/conftest.py). Downgrades here
@@ -41,7 +41,7 @@ CRAWL_TABLES = {
 }
 EXTRACTION_TABLES = {"knowledge_extractions"}
 LATER_TABLES = CRAWL_TABLES | EXTRACTION_TABLES
-HEAD = "0008_qdrant_indexing"
+HEAD = "0009_agent_authorization"
 CRAWL = "0005_website_crawling"
 SEED = "0004_kms_seed"
 
@@ -351,9 +351,7 @@ def test_0007_upgrade_refuses_while_stage_3_1_chunks_exist(clean_head: Settings)
         assert _revision(s) == EXTRACTION  # the legacy chunk was not touched
         assert _query(s, "SELECT content FROM knowledge_chunks") == [("legacy",)]
     finally:
-        _query(
-            s, f"TRUNCATE {', '.join(sorted(KMS_TABLE_SET - CHUNKING_TABLES - INDEXING_TABLES))} CASCADE"
-        )  # 0006 tables
+        _query(s, f"TRUNCATE {', '.join(sorted(STAGE_3_5_TABLES))} CASCADE")  # 0006 tables
         command.upgrade(_config(), "head")
 
 
@@ -361,6 +359,8 @@ def test_0007_upgrade_refuses_while_stage_3_1_chunks_exist(clean_head: Settings)
 
 CHUNKING = "0007_chunking_embeddings"
 INDEXING_TABLES = {"knowledge_vector_collections", "knowledge_indexing_runs"}
+AUTHORIZATION_TABLES = {"knowledge_agent_roles", "knowledge_retrieval_events"}
+STAGE_3_5_TABLES = KMS_TABLE_SET - CHUNKING_TABLES - INDEXING_TABLES - AUTHORIZATION_TABLES
 _HAS_TARGET = (
     "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_ingestion_jobs_has_target'"
 )
@@ -413,5 +413,196 @@ def test_0008_keeps_history_and_downgrade_refuses_while_it_exists(clean_head: Se
             command.downgrade(_config(), CHUNKING)
         assert _revision(s) == HEAD  # nothing changed
         assert _query(s, "SELECT count(*) FROM knowledge_vector_collections") == [(1,)]
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+
+
+# --- 0009 agent authorization --------------------------------------------------------------------
+
+INDEXING = "0008_qdrant_indexing"
+_EVENT_COLUMNS = (
+    "SELECT column_name FROM information_schema.columns WHERE table_name = 'knowledge_retrieval_events'"
+)
+
+
+def _event(created: str = "clock_timestamp()", **columns: str) -> str:
+    values = {"endpoint": "'search'", "outcome": "'denied'", "created_at": created, **columns}
+    names = ", ".join(["id", *values])
+    listed = ", ".join(values.values())
+    return f"INSERT INTO knowledge_retrieval_events ({names}) VALUES (gen_random_uuid(), {listed})"
+
+
+def _tx(settings: Settings, *statements: str) -> None:
+    """Run statements in one transaction (for transaction-local settings)."""
+
+    async def run() -> None:
+        database = Database(settings)
+        try:
+            async with database.engine.begin() as conn:
+                for statement in statements:
+                    await conn.execute(text(statement))
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _older(days: int) -> str:
+    age = f"clock_timestamp() - interval '{days} days'"
+    return f"DELETE FROM knowledge_retrieval_events WHERE created_at < {age}"
+
+
+PURGE_ON = "SELECT set_config('dsh.retrieval_events_purge', 'on', true)"
+
+
+def _days(n: int) -> str:
+    return f"SELECT set_config('dsh.retrieval_events_retention_days', '{n}', true)"
+
+
+def test_0009_adds_empty_tables_and_changes_no_agent(clean_head: Settings) -> None:
+    s = clean_head
+    assert AUTHORIZATION_TABLES <= _tables(s)
+    assert _query(s, "SELECT count(*) FROM knowledge_agent_roles") == [(0,)]  # nothing seeded
+    assert _query(s, "SELECT count(*) FROM knowledge_retrieval_events") == [(0,)]
+    agents = _query(s, "SELECT agent_code, is_active, max_sensitivity_level FROM knowledge_agents ORDER BY 1")
+    assert agents == [(c, False, "public") for c in ("COACHING", "LEARNING", "OWNER", "PLATFORM", "SALES")]
+    assert _query(s, "SELECT count(*) FROM knowledge_agent_access") == [(0,)]
+    columns = {r[0] for r in _query(s, _EVENT_COLUMNS)}
+    assert {"query_hmac", "query_key_id", "query_chars", "returned_chunk_ids"} <= columns
+    assert not columns & {"query", "query_text", "query_sha256", "content", "text"}  # never the query
+    triggers = _query(
+        s,
+        "SELECT tgname FROM pg_trigger "
+        "WHERE tgrelid = 'knowledge_retrieval_events'::regclass AND NOT tgisinternal",
+    )
+    assert triggers == [("trg_knowledge_retrieval_events_guard",)]
+
+    command.downgrade(_config(), INDEXING)
+    try:
+        assert _revision(s) == INDEXING
+        assert not (AUTHORIZATION_TABLES & _tables(s))
+        assert _query(s, "SELECT count(*) FROM pg_proc WHERE proname = 'kms_retrieval_events_guard'") == [
+            (0,)
+        ]
+        assert INDEXING_TABLES <= _tables(s)  # Stage 3.7 untouched
+    finally:
+        command.upgrade(_config(), "head")
+    assert _revision(s) == HEAD and AUTHORIZATION_TABLES <= _tables(s)
+
+
+def test_0009_constraints(clean_head: Settings) -> None:
+    s = clean_head
+    # A throwaway role: a seeded role may already be held by users (user_roles), which would block
+    # its deletion before the agent-role foreign key is reached.
+    role = "test_mapped_role"
+    mapping = (
+        "INSERT INTO knowledge_agent_roles (id, agent_id, role_id) SELECT gen_random_uuid(), a.id, r.id "
+        f"FROM knowledge_agents a, roles r WHERE a.agent_code = 'OWNER' AND r.name = '{role}'"
+    )
+    try:
+        _query(s, f"INSERT INTO roles (id, name) VALUES (gen_random_uuid(), '{role}') ON CONFLICT DO NOTHING")
+        _query(s, mapping)
+        with pytest.raises(Exception, match="uq_knowledge_agent_roles_agent_role"):
+            _query(s, mapping)  # duplicate mapping
+        with pytest.raises(Exception, match="fk_knowledge_agent_roles_role_id_roles"):
+            _query(s, f"DELETE FROM roles WHERE name = '{role}'")  # a mapped role cannot be dropped
+        too_many = ", ".join(["gen_random_uuid()"] * 21)
+        bad = {
+            "query_hmac_has_key_id": {"query_hmac": "repeat('a', 64)"},
+            "query_hmac_format": {"query_hmac": "'what is the refund policy'", "query_key_id": "'k1'"},
+            "query_key_id_format": {"query_hmac": "repeat('a', 64)", "query_key_id": "'Bad Key'"},
+            "endpoint_valid": {"endpoint": "'answer'"},
+            "outcome_valid": {"outcome": "'maybe'"},
+            "returned_within_authorized": {
+                "candidate_count": "3",
+                "authorized_count": "1",
+                "returned_count": "2",
+            },
+            "authorized_within_candidates": {"candidate_count": "1", "authorized_count": "2"},
+            "counts_non_negative": {"latency_ms": "-1"},
+            "returned_chunk_ids_bounded": {
+                "candidate_count": "21",
+                "authorized_count": "21",
+                "returned_count": "21",
+                "returned_chunk_ids": f"ARRAY[{too_many}]",
+            },
+            "returned_chunk_ids_counted": {"returned_chunk_ids": "ARRAY[gen_random_uuid()]"},
+        }
+        for constraint, columns in bad.items():
+            with pytest.raises(Exception, match=constraint):
+                _query(s, _event(**columns))
+        _query(s, _event(query_hmac="repeat('a', 64)", query_key_id="'k1'", query_chars="12"))  # valid
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+        _query(s, f"DELETE FROM roles WHERE name = '{role}'")
+
+
+def test_0009_events_are_append_only_within_retention(clean_head: Settings) -> None:
+    s = clean_head
+    try:
+        _query(s, _event())
+        _query(s, _event(created="clock_timestamp() - interval '100 days'"))
+        with pytest.raises(Exception, match="append-only"):
+            _query(s, "UPDATE knowledge_retrieval_events SET outcome = 'ok'")
+        with pytest.raises(Exception, match="append-only"):
+            _query(s, "DELETE FROM knowledge_retrieval_events")  # no purge flag
+        with pytest.raises(Exception, match="retention period"):  # flag on, but a recent row
+            _tx(s, PURGE_ON, _days(90), "DELETE FROM knowledge_retrieval_events")
+        with pytest.raises(Exception, match="retention period"):  # under the 30-day floor
+            _tx(
+                s,
+                PURGE_ON,
+                _days(10),
+                _older(50),
+            )
+        with pytest.raises(Exception, match="retention period"):  # garbage days value: refused
+            _tx(
+                s,
+                PURGE_ON,
+                "SELECT set_config('dsh.retrieval_events_retention_days', '', true)",
+                _older(50),
+            )
+        assert _query(s, "SELECT count(*) FROM knowledge_retrieval_events") == [(2,)]
+        _tx(
+            s,
+            PURGE_ON,
+            _days(90),
+            _older(90),
+        )
+        assert _query(s, "SELECT count(*) FROM knowledge_retrieval_events") == [(1,)]  # only the old one
+        with pytest.raises(Exception, match="append-only"):  # flags are transaction-local
+            _query(s, "DELETE FROM knowledge_retrieval_events")
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+
+
+def test_0009_user_deletion_clears_the_user_but_keeps_the_event(clean_head: Settings) -> None:
+    s = clean_head
+    user = str(uuid.uuid4())
+    try:
+        _query(
+            s,
+            "INSERT INTO users (id, email, password_hash, first_name, last_name) "
+            "VALUES (:id, :email, 'x', 'A', 'B')",
+            id=user,
+            email=f"gone-{user[:8]}@example.com",
+        )
+        _query(s, _event(user_id=f"'{user}'"))
+        with pytest.raises(Exception, match="append-only"):  # a direct anonymisation is refused
+            _query(s, "UPDATE knowledge_retrieval_events SET user_id = NULL")
+        _query(s, "DELETE FROM users WHERE id = :id", id=user)
+        assert _query(s, "SELECT user_id FROM knowledge_retrieval_events") == [(None,)]
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+
+
+def test_0009_downgrade_refuses_while_data_exists(clean_head: Settings) -> None:
+    s = clean_head
+    _query(s, _event())
+    try:
+        with pytest.raises(RuntimeError, match="agent authorization data exists"):
+            command.downgrade(_config(), INDEXING)
+        assert _revision(s) == HEAD  # nothing changed
+        assert _query(s, "SELECT count(*) FROM knowledge_retrieval_events") == [(1,)]
     finally:
         _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
