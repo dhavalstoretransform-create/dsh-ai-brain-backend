@@ -1,0 +1,3199 @@
+{
+  "info": {
+    "_postman_id": "e3d44681-ff43-5031-865d-f200b61747b3",
+    "name": "DSH AI Brain - Stage 3.8.2 Part B Agent Authorization",
+    "description": "Stage 3.8.2 Part B over HTTP: agent administration under /knowledge/agents (activation, sensitivity ceiling, access rules, role mappings) and the permission split: agents.manage alone can only narrow access; widening needs knowledge.approve as well. Retrieval itself has no endpoint yet (Stage 3.8.3).\n\nBefore running:\n1. The target database has migration 0009 (alembic current: 0009_agent_authorization).\n2. Set base_url, owner_email and owner_password (Variables tab). Use an owner or super_admin account.\n3. agent_key names the agent to test (owner, learning, coaching, platform or sales).\n\nSafety:\n- Folders A, B and C change no agent: they read, or send requests the server refuses before writing. C15 (a refused activation) is sent only if the agent is inactive and not ready, and is audited as agent.activation_refused.\n- Folder D maps a role, grants a rule, raises the ceiling and activates the agent, then undoes all of it. It runs only if allow_agent_changes is set to yes AND the agent is inactive with no rules and no roles; otherwise every D request is skipped. Leave allow_agent_changes=no on a database whose agents must not be touched, even briefly.\n- Each run creates two throwaway users (admin, coach), deactivated again in folder E; folder D also creates one empty source. Every change is recorded in the audit logs.\n\nCredentials are never stored in this file; passwords for the throwaway users are generated per run.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Setup",
+      "item": [
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health/readiness",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health",
+                "readiness"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (owner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Protection",
+                "value": "1"
+              },
+              {
+                "key": "Origin",
+                "value": "{{origin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{owner_email}}\",\n  \"password\": \"{{owner_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"access_token\", pm.response.json().access_token);",
+                  "pm.collectionVariables.set(\"run_id\", Date.now().toString(36));",
+                  "pm.test(\"Has agents.manage and knowledge.approve\", () => {",
+                  "  const p = pm.response.json().user.permissions;",
+                  "  pm.expect(p).to.include(\"agents.manage\"); pm.expect(p).to.include(\"knowledge.approve\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create admin user (agents.manage only)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/users",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "users"
+              ]
+            },
+            "description": "A throwaway admin account for this run (deactivated again in folder E).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\",\n  \"first_name\": \"Postman\",\n  \"last_name\": \"Admin\",\n  \"roles\": [\n    \"admin\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const id = pm.collectionVariables.get(\"run_id\");",
+                  "pm.collectionVariables.set(\"admin_email\", `postman-admin-${id}@example.com`);",
+                  "pm.collectionVariables.set(\"admin_password\", \"Pm-\" + Array.from({length: 24}, () => \"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789\"[Math.floor(Math.random() * 57)]).join(\"\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) {",
+                  "  pm.collectionVariables.set(\"admin_user_id\", pm.response.json().id);",
+                  "  pm.test(\"Role is admin\", () => pm.expect(pm.response.json().roles).to.eql([\"admin\"]));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create coach user (knowledge.read only)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/users",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "users"
+              ]
+            },
+            "description": "A throwaway coach account for this run (deactivated again in folder E).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{coach_email}}\",\n  \"password\": \"{{coach_password}}\",\n  \"first_name\": \"Postman\",\n  \"last_name\": \"Coach\",\n  \"roles\": [\n    \"coach\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const id = pm.collectionVariables.get(\"run_id\");",
+                  "pm.collectionVariables.set(\"coach_email\", `postman-coach-${id}@example.com`);",
+                  "pm.collectionVariables.set(\"coach_password\", \"Pm-\" + Array.from({length: 24}, () => \"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789\"[Math.floor(Math.random() * 57)]).join(\"\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) {",
+                  "  pm.collectionVariables.set(\"coach_user_id\", pm.response.json().id);",
+                  "  pm.test(\"Role is coach\", () => pm.expect(pm.response.json().roles).to.eql([\"coach\"]));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Protection",
+                "value": "1"
+              },
+              {
+                "key": "Origin",
+                "value": "{{origin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"admin_token\", pm.response.json().access_token);",
+                  "pm.test(\"agents.manage without knowledge.approve\", () => {",
+                  "  const p = pm.response.json().user.permissions;",
+                  "  pm.expect(p).to.include(\"agents.manage\"); pm.expect(p).to.not.include(\"knowledge.approve\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (coach)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Protection",
+                "value": "1"
+              },
+              {
+                "key": "Origin",
+                "value": "{{origin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{coach_email}}\",\n  \"password\": \"{{coach_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"coach_token\", pm.response.json().access_token);",
+                  "pm.test(\"No agents.manage\", () => pm.expect(pm.response.json().user.permissions).to.not.include(\"agents.manage\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "A. Read agents",
+      "item": [
+        {
+          "name": "A1 List agents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const agents = pm.response.json();",
+                  "console.log(\"agents:\", agents.map(a => `${a.registry_key} active=${a.is_active} ceiling=${a.max_sensitivity_level} rules=${a.access_rule_count} roles=${a.roles.length}`).join(\"; \"));",
+                  "pm.test(\"Agent {{agent_key}} is listed\", () => pm.expect(agents.map(a => a.registry_key)).to.include(pm.collectionVariables.get(\"agent_key\")));",
+                  "pm.test(\"No secrets or content in the response\", () => { const t = pm.response.text().toLowerCase(); [\"hmac\", \"password\", `\"content\":`, `\"query\":`, `\"text\":`].forEach(w => pm.expect(t).to.not.include(w)); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A2 Get agent {{agent_key}}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.collectionVariables.set(\"original_ceiling\", a.max_sensitivity_level);",
+                  "pm.collectionVariables.set(\"refusal_safe\", !a.is_active && !a.activation_prerequisites_met ? \"yes\" : \"no\");",
+                  "console.log(\"active:\", a.is_active, \"ceiling:\", a.max_sensitivity_level, \"rules:\", a.access_rule_count, \"roles:\", JSON.stringify(a.roles), \"problems:\", JSON.stringify(a.activation_problems));",
+                  "pm.test(\"Has the activation fields\", () => { pm.expect(a).to.have.property(\"activation_prerequisites_met\"); pm.expect(a.activation_problems).to.be.an(\"array\"); });",
+                  "pm.test(\"An inactive agent lists what blocks activation\", () => { if (!a.is_active) pm.expect(a.activation_prerequisites_met).to.eql(a.activation_problems.length === 0); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A3 List access rules",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"A list\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A4 List role mappings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"A list\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B. Permission refusals (no change)",
+      "item": [
+        {
+          "name": "B1 List agents without a token -> 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B2 Coach lists agents -> 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{coach_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Error code permission_denied\", () => pm.expect(pm.response.json().error.code).to.eql(\"permission_denied\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B3 Coach gets the agent -> 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{coach_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B4 Coach activates -> 403",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{coach_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B5 Coach maps a role -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/coach",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "coach"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{coach_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B6 Admin reads the agent -> 200",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": "agents.manage is enough to read.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B7 Admin activates -> 403",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "Activation needs knowledge.approve as well.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Error code permission_denied\", () => pm.expect(pm.response.json().error.code).to.eql(\"permission_denied\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B8 Admin raises the ceiling to restricted -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/sensitivity-ceiling",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "sensitivity-ceiling"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"max_sensitivity_level\": \"restricted\",\n  \"reason\": \"postman: must be refused\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"original_ceiling\") === \"restricted\") {",
+                  "  pm.test(\"Already restricted: not a raise, nothing changes\", () => pm.response.to.have.status(200));",
+                  "} else {",
+                  "  pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B9 Admin maps a role -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/coach",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "coach"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B10 Admin grants metadata -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "The permission check comes first, so the (random) source id is never looked up.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"metadata\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B11 Admin grants retrieve -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "The permission check comes first, so the (random) source id is never looked up.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B12 Admin grants full -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "The permission check comes first, so the (random) source id is never looked up.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"full\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B13 Agent unchanged",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Ceiling unchanged\", () => pm.expect(pm.response.json().max_sensitivity_level).to.eql(pm.collectionVariables.get(\"original_ceiling\")));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C. Validation and errors (no change)",
+      "item": [
+        {
+          "name": "C1 Rule with unknown level -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"everything\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C2 Rule with both targets -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"document_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C3 Rule with no target -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C4 Rule with expiry in the past -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\",\n  \"expires_at\": \"2020-01-01T00:00:00Z\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C5 Rule with expiry without a time zone -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\",\n  \"expires_at\": \"2030-01-01T00:00:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C6 Rule with unknown source -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C7 Rule with unknown document -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"document_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C8 Rule with unknown field -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{$guid}}\",\n  \"access_level\": \"retrieve\",\n  \"is_allowed\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error code validation_error\", () => pm.expect(pm.response.json().error.code).to.eql(\"validation_error\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C9 Unknown ceiling -> 422",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/sensitivity-ceiling",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "sensitivity-ceiling"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"max_sensitivity_level\": \"top_secret\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C10 Rule id that is not a UUID -> 422",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules/not-a-uuid",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules",
+                "not-a-uuid"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C11 Unknown agent -> 404",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/no_such_agent",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "no_such_agent"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error code not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_found\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C12 Unknown role -> 404",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/no_such_role",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "no_such_role"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C13 Unknown role id -> 404",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/{{$guid}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "{{$guid}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C14 Unknown rule -> 404",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules/{{$guid}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules",
+                "{{$guid}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C15 Activate before the prerequisites are met -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "Sent only when A2 found the agent inactive and not ready, so it can never activate a real agent. The refusal is recorded in knowledge_audit_logs as agent.activation_refused.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"postman: must be refused\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"refusal_safe\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: the agent is active or ready to activate; sending this could activate it\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: the agent is active or ready to activate; sending this could activate it\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Error code activation_prerequisites_not_met\", () => pm.expect(pm.response.json().error.code).to.eql(\"activation_prerequisites_not_met\"));",
+                  "const fields = pm.response.json().error.details.map(d => d.field);",
+                  "console.log(\"unmet:\", fields.join(\", \"));",
+                  "pm.test(\"Lists the unmet prerequisites\", () => pm.expect(fields.length).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C16 Agent unchanged",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test(\"Ceiling unchanged\", () => pm.expect(a.max_sensitivity_level).to.eql(pm.collectionVariables.get(\"original_ceiling\")));",
+                  "pm.test(\"Still inactive if it was refusable\", () => { if (pm.collectionVariables.get(\"refusal_safe\") === \"yes\") pm.expect(a.is_active).to.eql(false); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "D. Full lifecycle (opt-in; restores the agent)",
+      "description": "Runs only with allow_agent_changes=yes on an untouched agent. Ends exactly where it started.",
+      "item": [
+        {
+          "name": "D0 Check the agent is untouched",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": "Folder D runs only if allow_agent_changes=yes and the agent is inactive with no rules and no roles."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "const untouched = !a.is_active && a.access_rule_count === 0 && a.roles.length === 0;",
+                  "const allowed = pm.variables.get(\"allow_agent_changes\") === \"yes\" && untouched;",
+                  "pm.collectionVariables.set(\"lifecycle_allowed\", allowed ? \"yes\" : \"no\");",
+                  "pm.collectionVariables.set(\"original_ceiling\", a.max_sensitivity_level);",
+                  "if (!allowed) console.log(\"Folder D is skipped:\", untouched ? \"allow_agent_changes is not yes\" : \"the agent already has rules, roles or is active\");",
+                  "pm.test(\"Decided whether folder D runs\", () => pm.expect([\"yes\", \"no\"]).to.include(pm.collectionVariables.get(\"lifecycle_allowed\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D1 Create a source for the rule",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources"
+              ]
+            },
+            "description": "Sources cannot be deleted through the API; this one stays (pending, no documents).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman agent rule {{run_id}}\",\n  \"source_type\": \"document\",\n  \"trust_level\": \"official\",\n  \"ingestion_method\": \"manual_upload\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"source_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D2 Map role coach (by name) -> 201",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/coach",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "coach"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"postman lifecycle\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const m = pm.response.json();",
+                  "pm.collectionVariables.set(\"coach_role_id\", m.role.id);",
+                  "pm.test(\"Mapping for coach\", () => { pm.expect(m.role.name).to.eql(\"coach\"); pm.expect(m.reason).to.eql(\"postman lifecycle\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D3 Map it again (by id) -> 200, no duplicate",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/{{coach_role_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "{{coach_role_id}}"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D4 List role mappings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Exactly one mapping, coach\", () => pm.expect(pm.response.json().map(m => m.role.name)).to.eql([\"coach\"]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D5 Grant metadata on the source -> 201",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"access_level\": \"metadata\",\n  \"reason\": \"postman lifecycle\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const r = pm.response.json();",
+                  "pm.collectionVariables.set(\"rule_id\", r.id);",
+                  "pm.test(\"metadata\", () => pm.expect(r.access_level).to.eql(\"metadata\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D6 Activate with metadata only -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Only no_content_rule is unmet\", () => pm.expect(pm.response.json().error.details.map(d => d.field)).to.eql([\"no_content_rule\"]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D7 Admin upgrades the rule to retrieve -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"access_level\": \"retrieve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D8 Owner upgrades the rule to retrieve, expiring in 30 days -> 200",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"access_level\": \"retrieve\",\n  \"expires_at\": \"{{expires_at}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}",
+                  "pm.collectionVariables.set(\"expires_at\", new Date(Date.now() + 30 * 864e5).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"Same rule\", () => pm.expect(r.id).to.eql(pm.collectionVariables.get(\"rule_id\")));",
+                  "pm.test(\"retrieve, with expiry\", () => { pm.expect(r.access_level).to.eql(\"retrieve\"); pm.expect(r.expires_at).to.be.a(\"string\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D9 Raise the ceiling to confidential -> 200",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/sensitivity-ceiling",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "sensitivity-ceiling"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"max_sensitivity_level\": \"confidential\",\n  \"reason\": \"postman lifecycle\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"confidential\", () => pm.expect(pm.response.json().max_sensitivity_level).to.eql(\"confidential\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D10 Prerequisites now met",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test(\"Ready\", () => { pm.expect(a.activation_prerequisites_met).to.eql(true); pm.expect(a.activation_problems).to.eql([]); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D11 Activate -> 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"postman lifecycle\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Active\", () => pm.expect(pm.response.json().is_active).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D12 Activate again -> 200, unchanged",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/activate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "activate"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Still active\", () => pm.expect(pm.response.json().is_active).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D13 Admin deactivates -> 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/deactivate",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "deactivate"
+              ]
+            },
+            "description": "Deactivating narrows access, so agents.manage is enough.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"postman lifecycle cleanup\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Inactive\", () => pm.expect(pm.response.json().is_active).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D14 Admin turns the rule into deny -> 200",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"access_level\": \"deny\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"Same rule\", () => pm.expect(r.id).to.eql(pm.collectionVariables.get(\"rule_id\")));",
+                  "pm.test(\"deny\", () => { pm.expect(r.access_level).to.eql(\"deny\"); pm.expect(r.is_allowed).to.eql(false); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D15 Restore the original ceiling -> 200",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/sensitivity-ceiling",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "sensitivity-ceiling"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"max_sensitivity_level\": \"{{original_ceiling}}\",\n  \"reason\": \"postman lifecycle cleanup\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Original ceiling\", () => pm.expect(pm.response.json().max_sensitivity_level).to.eql(pm.collectionVariables.get(\"original_ceiling\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D16 Admin removes the rule -> 204",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules/{{rule_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules",
+                "{{rule_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D17 Remove it again -> 404",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/access-rules/{{rule_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "access-rules",
+                "{{rule_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D18 Admin removes the coach mapping -> 204",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/{{coach_role_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "{{coach_role_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D19 Remove it again -> 404",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}/roles/{{coach_role_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}",
+                "roles",
+                "{{coach_role_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D20 Agent back to its original state",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/agents/{{agent_key}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "agents",
+                "{{agent_key}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get(\"lifecycle_allowed\") !== \"yes\") {",
+                  "  console.log(\"SKIPPED {}: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\".replace(\"{}\", pm.info.requestName));",
+                  "  if (pm.execution && pm.execution.skipRequest) pm.execution.skipRequest();",
+                  "  else throw new Error(\"Not sent: set allow_agent_changes=yes and use an untouched agent (inactive, no rules, no roles); see D0\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test(\"Inactive, no rules, no roles, original ceiling\", () => {",
+                  "  pm.expect(a.is_active).to.eql(false); pm.expect(a.access_rule_count).to.eql(0); pm.expect(a.roles).to.eql([]);",
+                  "  pm.expect(a.max_sensitivity_level).to.eql(pm.collectionVariables.get(\"original_ceiling\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "E. Cleanup",
+      "item": [
+        {
+          "name": "E1 Deactivate the admin user",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/users/{{admin_user_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "users",
+                "{{admin_user_id}}",
+                "status"
+              ]
+            },
+            "description": "Users cannot be deleted through the API; the throwaway account is deactivated.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"is_active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Deactivated\", () => pm.expect(pm.response.json().is_active).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E2 Deactivate the coach user",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/users/{{coach_user_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "users",
+                "{{coach_user_id}}",
+                "status"
+              ]
+            },
+            "description": "Users cannot be deleted through the API; the throwaway account is deactivated.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"is_active\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Deactivated\", () => pm.expect(pm.response.json().is_active).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000/api/v1"
+    },
+    {
+      "key": "origin",
+      "value": "http://localhost:5173"
+    },
+    {
+      "key": "owner_email",
+      "value": ""
+    },
+    {
+      "key": "owner_password",
+      "value": ""
+    },
+    {
+      "key": "agent_key",
+      "value": "owner"
+    },
+    {
+      "key": "allow_agent_changes",
+      "value": "no"
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "admin_token",
+      "value": ""
+    },
+    {
+      "key": "coach_token",
+      "value": ""
+    },
+    {
+      "key": "run_id",
+      "value": ""
+    },
+    {
+      "key": "admin_email",
+      "value": ""
+    },
+    {
+      "key": "admin_password",
+      "value": ""
+    },
+    {
+      "key": "admin_user_id",
+      "value": ""
+    },
+    {
+      "key": "coach_email",
+      "value": ""
+    },
+    {
+      "key": "coach_password",
+      "value": ""
+    },
+    {
+      "key": "coach_user_id",
+      "value": ""
+    },
+    {
+      "key": "original_ceiling",
+      "value": ""
+    },
+    {
+      "key": "refusal_safe",
+      "value": ""
+    },
+    {
+      "key": "lifecycle_allowed",
+      "value": ""
+    },
+    {
+      "key": "source_id",
+      "value": ""
+    },
+    {
+      "key": "rule_id",
+      "value": ""
+    },
+    {
+      "key": "coach_role_id",
+      "value": ""
+    },
+    {
+      "key": "expires_at",
+      "value": ""
+    }
+  ]
+}
