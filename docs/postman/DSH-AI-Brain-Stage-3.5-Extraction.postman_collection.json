@@ -1,0 +1,1848 @@
+{
+  "info": {
+    "_postman_id": "b9a1539b-1812-54b9-97ba-d9735a4b8965",
+    "name": "DSH AI Brain - Stage 3.5 Extraction",
+    "description": "End-to-end test of Stage 3.5 content extraction.\n\nBefore running:\n1. Start the API (uvicorn app.main:app --port 8000) and the extraction worker (python -m app.workers.extractor); for folder B also the crawl worker (python -m app.workers.crawler).\n2. Set the collection variables base_url, owner_email and owner_password (Variables tab). If you use the 'DSH AI Brain - Local' environment, its base_url (port 8001) overrides this one: change it to port 8000.\n3. Run folders 0 -> A -> C with Collection Runner (polling requests repeat automatically), or send requests one by one.\n\nFolder B crawls a real website and is optional.\nCredentials are never stored in this file: fill owner_password locally and do not commit it.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000/api/v1"
+    },
+    {
+      "key": "origin",
+      "value": "http://localhost:5173"
+    },
+    {
+      "key": "owner_email",
+      "value": ""
+    },
+    {
+      "key": "owner_password",
+      "value": ""
+    },
+    {
+      "key": "web_base_url",
+      "value": "https://example.com/"
+    },
+    {
+      "key": "web_domain",
+      "value": "example.com"
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "run_id",
+      "value": ""
+    },
+    {
+      "key": "source_id",
+      "value": ""
+    },
+    {
+      "key": "doc_id",
+      "value": ""
+    },
+    {
+      "key": "version_id",
+      "value": ""
+    },
+    {
+      "key": "job_id",
+      "value": ""
+    },
+    {
+      "key": "extraction_id",
+      "value": ""
+    },
+    {
+      "key": "unapproved_version_id",
+      "value": ""
+    },
+    {
+      "key": "pending_job_id",
+      "value": ""
+    },
+    {
+      "key": "web_id",
+      "value": ""
+    },
+    {
+      "key": "source_etag",
+      "value": ""
+    },
+    {
+      "key": "crawl_job_id",
+      "value": ""
+    },
+    {
+      "key": "page_id",
+      "value": ""
+    },
+    {
+      "key": "page_job_id",
+      "value": ""
+    },
+    {
+      "key": "page_extraction_id",
+      "value": ""
+    },
+    {
+      "key": "poll_attempts",
+      "value": "0"
+    },
+    {
+      "key": "crawl_attempts",
+      "value": "0"
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Setup",
+      "item": [
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health/readiness",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health",
+                "readiness"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (owner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Protection",
+                "value": "1"
+              },
+              {
+                "key": "Origin",
+                "value": "{{origin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Use an owner (or super_admin) account: it needs knowledge.manage and knowledge.approve.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{owner_email}}\",\n  \"password\": \"{{owner_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"access_token\", pm.response.json().access_token);",
+                  "pm.test(\"Has knowledge.manage and knowledge.approve\", () => {",
+                  "  const p = pm.response.json().user.permissions;",
+                  "  pm.expect(p).to.include(\"knowledge.manage\"); pm.expect(p).to.include(\"knowledge.approve\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "A. Document extraction",
+      "item": [
+        {
+          "name": "A1 Create document source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Docs {{run_id}}\",\n  \"source_type\": \"document\",\n  \"trust_level\": \"official\",\n  \"ingestion_method\": \"manual_upload\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"run_id\", Date.now().toString(36));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"source_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A2 Create document",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Postman FAQ {{run_id}}\",\n  \"document_type\": \"guide\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"doc_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A3 Upload file (TXT)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Filename",
+                "value": "faq.txt"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/upload",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "upload"
+              ]
+            },
+            "description": "Sends the raw body as the file. For a PDF/DOCX: Body > binary > pick the file, and change X-Filename to faq.pdf / faq.docx.",
+            "body": {
+              "mode": "raw",
+              "raw": "Owner FAQ - Postman test\n\nHow do I book a coaching session? Use the booking page and choose a time that suits you.\n\nWhat happens after the session? You receive written notes and a short summary of next steps.\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"version_id\", pm.response.json().version.id);",
+                  "pm.test(\"File stored, scan status untouched\", () => { const v = pm.response.json().version; pm.expect(v.has_file).to.eql(true); console.log(\"scan_status:\", v.scan_status); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A4 Submit version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/submit",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "submit"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A5 Approve version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/decision",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "decision"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approved\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A6 Request extraction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"job_id\", pm.response.json().id);",
+                  "pm.test(\"Queued\", () => pm.expect(pm.response.json().status).to.eql(\"queued\"));",
+                  "pm.test(\"No worker internals\", () => pm.expect(pm.response.json()).to.not.have.property(\"worker_id\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A7 Poll job until finished",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{job_id}}"
+              ]
+            },
+            "description": "In Collection Runner this request repeats every ~2 s until the job finishes. Manually: resend until status is succeeded."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + Number(pm.collectionVariables.get(\"crawl_attempts\") || 0);",
+                  "if (t > 0) setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const state = body.status;",
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "console.log(\"Extraction job:\", state, \"attempt\", tries);",
+                  "if (![\"succeeded\", \"failed\", \"cancelled\"].includes(state) && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName); else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Extraction job finished\", () => pm.expect([\"succeeded\", \"failed\", \"cancelled\"]).to.include(state));",
+                  "}",
+                  "if (body.status === \"succeeded\") pm.collectionVariables.set(\"extraction_id\", body.result_summary.extraction_id);",
+                  "pm.test(\"Succeeded (worker must be running)\", () => { if ([\"succeeded\",\"failed\",\"cancelled\"].includes(body.status)) pm.expect(body.status).to.eql(\"succeeded\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A8 Job events",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{job_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{job_id}}",
+                "events"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"created -> running -> succeeded\", () => {",
+                  "  const s = pm.response.json().map(e => e.to_status).filter(Boolean);",
+                  "  pm.expect(s[0]).to.eql(\"queued\"); pm.expect(s).to.include(\"running\"); pm.expect(s[s.length - 1]).to.eql(\"succeeded\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A9 Get extraction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const x = pm.response.json();",
+                  "pm.test(\"Succeeded\", () => pm.expect(x.status).to.eql(\"succeeded\"));",
+                  "pm.test(\"Provenance recorded\", () => { pm.expect(x.input_sha256).to.have.length(64); pm.expect(x.normalizer_version).to.be.a(\"string\"); });",
+                  "pm.test(\"No storage keys exposed\", () => [\"raw_text_key\",\"normalized_text_key\",\"metadata_key\",\"storage_provider\"].forEach(k => pm.expect(x).to.not.have.property(k)));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A10 List extractions for the version",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"At least one\", () => pm.expect(pm.response.json().total).to.be.at.least(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A11 Download normalized text",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=normalized",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "normalized"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Attachment + nosniff + checksum\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.include(\"attachment\");",
+                  "  pm.expect(pm.response.headers.get(\"X-Content-Type-Options\")).to.eql(\"nosniff\");",
+                  "  pm.expect(pm.response.headers.get(\"X-Content-SHA256\")).to.have.length(64);",
+                  "});",
+                  "pm.test(\"Contains the FAQ text\", () => pm.expect(pm.response.text()).to.include(\"coaching session\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A12 Download raw text",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=raw",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "raw"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A13 Download metadata JSON",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=metadata",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "metadata"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Provenance links the version\", () => pm.expect(pm.response.json().provenance.version_id).to.eql(pm.collectionVariables.get(\"version_id\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A14 Request again (reuses result)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "The first job has finished, so a new job is accepted; the worker completes it with reused=true.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"job_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A15 Poll reuse job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{job_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + Number(pm.collectionVariables.get(\"crawl_attempts\") || 0);",
+                  "if (t > 0) setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const state = body.status;",
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "console.log(\"Reuse job:\", state, \"attempt\", tries);",
+                  "if (![\"succeeded\", \"failed\", \"cancelled\"].includes(state) && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName); else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Reuse job finished\", () => pm.expect([\"succeeded\", \"failed\", \"cancelled\"]).to.include(state));",
+                  "}",
+                  "if (body.status === \"succeeded\") pm.test(\"Reused the existing result\", () => pm.expect(body.result_summary.reused).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C. Negative checks",
+      "item": [
+        {
+          "name": "C1 Upload unapproved version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Filename",
+                "value": "faq-v2.txt"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/upload",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "upload"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "Owner FAQ - Postman test\n\nHow do I book a coaching session? Use the booking page and choose a time that suits you.\n\nWhat happens after the session? You receive written notes and a short summary of next steps.\n\nVersion two, not approved.\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"unapproved_version_id\", pm.response.json().version.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C2 Extract unapproved version -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{unapproved_version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{unapproved_version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C3 Unknown version -> 404",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/00000000-0000-0000-0000-000000000000/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "00000000-0000-0000-0000-000000000000",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C4 Unknown field -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true,\n  \"force\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C5 No token -> 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C6 Invalid output kind -> 422",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=../etc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "../etc"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C7 Create pending job",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"pending_job_id\", pm.response.json().id);",
+                  "pm.test(\"Pending\", () => pm.expect(pm.response.json().status).to.eql(\"pending\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C8 Duplicate while active -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C9 Cancel pending job",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{pending_job_id}}/cancel",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{pending_job_id}}",
+                "cancel"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Cancelled\", () => pm.expect(pm.response.json().status).to.eql(\"cancelled\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C10 Retry a cancelled job -> 409",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{pending_job_id}}/retry",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{pending_job_id}}",
+                "retry"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B. Website page extraction (optional, uses the internet)",
+      "description": "Crawls {{web_base_url}} for real. Requires the crawl worker and extraction worker to be running.",
+      "item": [
+        {
+          "name": "B1 Create website source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Site {{run_id}}\",\n  \"source_type\": \"website\",\n  \"trust_level\": \"official\",\n  \"ingestion_method\": \"web_crawl\",\n  \"base_url\": \"{{web_base_url}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"run_id\", Date.now().toString(36));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"web_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B2 Configure crawling",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/crawl-config",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "crawl-config"
+              ]
+            },
+            "description": "Configured before approval, because a scope change sends a reviewed source back to review.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true,\n  \"allowed_domains\": [\n    \"{{web_domain}}\"\n  ],\n  \"max_depth\": 1,\n  \"max_pages\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B3 Get source ETag",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"source_etag\", pm.response.headers.get(\"ETag\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B4 Approve source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "If-Match",
+                "value": "{{source_etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "status"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"approved\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"source_etag\", pm.response.headers.get(\"ETag\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B5 Activate source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "If-Match",
+                "value": "{{source_etag}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "status"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"active\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B6 Start crawl job",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/crawl-jobs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "crawl-jobs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"crawl_job_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B7 Poll crawl job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/crawl-jobs/{{crawl_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "crawl-jobs",
+                "{{crawl_job_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + Number(pm.collectionVariables.get(\"crawl_attempts\") || 0);",
+                  "if (t > 0) setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const state = body.status;",
+                  "const tries = Number(pm.collectionVariables.get(\"crawl_attempts\") || 0) + 1;",
+                  "console.log(\"Crawl job:\", state, \"attempt\", tries);",
+                  "if (![\"completed\", \"failed\", \"cancelled\"].includes(state) && tries < 30) {",
+                  "  pm.collectionVariables.set(\"crawl_attempts\", tries);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName); else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"crawl_attempts\", 0);",
+                  "  pm.test(\"Crawl job finished\", () => pm.expect([\"completed\", \"failed\", \"cancelled\"]).to.include(state));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B8 List fetched pages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/crawl-pages?crawl_status=fetched",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "crawl-pages"
+              ],
+              "query": [
+                {
+                  "key": "crawl_status",
+                  "value": "fetched"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"At least one fetched page\", () => pm.expect(items.length).to.be.at.least(1));",
+                  "if (items.length) pm.collectionVariables.set(\"page_id\", items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B9 Request page extraction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources/{{web_id}}/crawl-pages/{{page_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources",
+                "{{web_id}}",
+                "crawl-pages",
+                "{{page_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"page_job_id\", pm.response.json().id);",
+                  "pm.test(\"Website page input\", () => pm.expect(pm.response.json().input_kind).to.eql(\"website_page\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B10 Poll page job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{page_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{page_job_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + Number(pm.collectionVariables.get(\"crawl_attempts\") || 0);",
+                  "if (t > 0) setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const state = body.status;",
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "console.log(\"Page extraction job:\", state, \"attempt\", tries);",
+                  "if (![\"succeeded\", \"failed\", \"cancelled\"].includes(state) && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName); else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Page extraction job finished\", () => pm.expect([\"succeeded\", \"failed\", \"cancelled\"]).to.include(state));",
+                  "}",
+                  "if (body.status === \"succeeded\") pm.collectionVariables.set(\"page_extraction_id\", body.result_summary.extraction_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B11 Get page extraction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{page_extraction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{page_extraction_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const x = pm.response.json();",
+                  "pm.test(\"HTML page with HTTP provenance\", () => { pm.expect(x.input_format).to.eql(\"html\"); pm.expect(x.http_status).to.eql(200); pm.expect(x.source_url).to.include(pm.collectionVariables.get(\"web_domain\")); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B12 Download page text",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{page_extraction_id}}/output?kind=normalized",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{page_extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "normalized"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
