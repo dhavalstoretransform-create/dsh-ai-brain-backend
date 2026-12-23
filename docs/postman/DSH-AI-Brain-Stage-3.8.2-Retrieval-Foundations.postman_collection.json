@@ -1,0 +1,2255 @@
+{
+  "info": {
+    "_postman_id": "9491fb2c-23ce-5cec-baed-009eb202e0ba",
+    "name": "DSH AI Brain - Stage 3.8.2 Retrieval Foundations",
+    "description": "Stage 3.8.2 Part A over HTTP: English-only document language, normaliser 1.1 (ligatures expanded, line-end hyphens kept), and re-indexing a superseded run. The retrieval eligibility rule has no endpoint yet (Stage 3.8.3); it is covered by the integration tests.\n\nBefore running:\n1. The API (port 8000), Qdrant and the workers (extractor, chunker, embedder, indexer) run the Stage 3.8.2 code. Restart any extractor started before it, or B6 reports normaliser 1.0.\n2. Set base_url, owner_email and owner_password (Variables tab). The owner role has knowledge.approve.\n3. Run 0 -> A -> B -> C with Collection Runner, or one by one.\n4. Folders D and E need a settings change in between, so run them by hand:\n   - before D: change CHUNK_TARGET_TOKENS in .env (for example 500 -> 400) and restart the API;\n   - before E: restore the original value and restart the API.\n   The chunking settings are captured when the API receives the request.\n\nEach run creates one source and one document. Credentials are never stored in this file.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Setup",
+      "item": [
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health/readiness",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "health",
+                "readiness"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (owner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CSRF-Protection",
+                "value": "1"
+              },
+              {
+                "key": "Origin",
+                "value": "{{origin}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Use an owner (or super_admin) account: it needs knowledge.manage and knowledge.approve.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{owner_email}}\",\n  \"password\": \"{{owner_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"access_token\", pm.response.json().access_token);",
+                  "pm.test(\"Has knowledge.manage and knowledge.approve\", () => {",
+                  "  const p = pm.response.json().user.permissions;",
+                  "  pm.expect(p).to.include(\"knowledge.manage\"); pm.expect(p).to.include(\"knowledge.approve\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "A. English-only document language",
+      "item": [
+        {
+          "name": "A1 Create document source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/sources",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "sources"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Docs {{run_id}}\",\n  \"source_type\": \"document\",\n  \"trust_level\": \"official\",\n  \"ingestion_method\": \"manual_upload\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"run_id\", Date.now().toString(36));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"source_id\", pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A2 Create document (language en-GB) -> 201",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Postman 3.8.2 {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"en-GB\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"doc_id\", pm.response.json().id);",
+                  "pm.test(\"Language stored as sent\", () => pm.expect(pm.response.json().language).to.eql(\"en-GB\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A3 Create document (language fr) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"fr\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A4 Create document (language ar) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"ar\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A5 Create document (language de-DE) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"de-DE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A6 Create document (language eng) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"eng\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A7 Create document (language english) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"english\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A8 Create document (language en_US) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"en_US\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A9 Create document (language en-) -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents"
+              ]
+            },
+            "description": "English-only platform: no document is created.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"title\": \"Rejected {{run_id}}\",\n  \"document_type\": \"guide\",\n  \"language\": \"en-\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"The language field is named\", () => pm.expect(pm.response.text()).to.include(\"language\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A10 Update language to fr -> 422",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"language\": \"fr\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A11 Update language to en-Latn-US -> 200",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"language\": \"en-Latn-US\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Stored as sent\", () => pm.expect(pm.response.json().language).to.eql(\"en-Latn-US\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A12 Update language to en-US -> 200",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"language\": \"en-US\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Stored as sent\", () => pm.expect(pm.response.json().language).to.eql(\"en-US\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A13 Document keeps en-US",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Rejected updates changed nothing\", () => pm.expect(pm.response.json().language).to.eql(\"en-US\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "B. Normaliser 1.1: ligatures and line-end hyphens",
+      "item": [
+        {
+          "name": "B1 Upload TXT with ligatures and a line-end hyphen",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Filename",
+                "value": "handbook-ligatures.txt"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/upload",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "upload"
+              ]
+            },
+            "description": "The body contains the ligature characters ﬁ ﬃ ﬀ (U+FB01, U+FB03, U+FB00) and the line break 'infor-' / 'mation'. Postman sends it as UTF-8.",
+            "body": {
+              "mode": "raw",
+              "raw": "OWNER HANDBOOK\n\n1. Booking a session\nThe booking page shows the ﬁrst and ﬁnal slots of every day. Our oﬃce conﬁrms each booking by email, and the change takes eﬀect at once. Detailed infor-\nmation about each session stays in your account. Sessions last ﬁfty minutes, and you can book up to eight weeks ahead.\n\n2. Changing or cancelling\nYou can move a session up to twenty-four hours before it starts. Later changes count as a used session, except in an emergency. To cancel, open the conﬁrmation email and follow the link.\n\n3. After the session\nYou receive written notes and a short summary of next steps. The notes stay in your account for one year. Ask your coach if you want them removed earlier.\n\nPRICING\nSingle sessions and packages of ﬁve or ten sessions are available. Packages are valid for six months from the ﬁrst booking. Prices include tax.\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"version_id\", pm.response.json().version.id);",
+                  "pm.test(\"File stored, scan status untouched\", () => { const v = pm.response.json().version; pm.expect(v.has_file).to.eql(true); console.log(\"scan_status:\", v.scan_status); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B2 Submit version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/submit",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "submit"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B3 Approve version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/decision",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "decision"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approved\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B4 Request extraction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/extractions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "extractions"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"job_id\", pm.response.json().id);",
+                  "pm.test(\"Queued\", () => pm.expect(pm.response.json().status).to.eql(\"queued\"));",
+                  "pm.test(\"No worker internals\", () => pm.expect(pm.response.json()).to.not.have.property(\"worker_id\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B5 Poll extraction job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extraction-jobs/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extraction-jobs",
+                "{{job_id}}"
+              ]
+            },
+            "description": "In Collection Runner this request repeats every ~2 s until the job finishes. Manually: resend until status is succeeded."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const t = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + Number(pm.collectionVariables.get(\"crawl_attempts\") || 0);",
+                  "if (t > 0) setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const state = body.status;",
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "console.log(\"Extraction job:\", state, \"attempt\", tries);",
+                  "if (![\"succeeded\", \"failed\", \"cancelled\"].includes(state) && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName); else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Extraction job finished\", () => pm.expect([\"succeeded\", \"failed\", \"cancelled\"]).to.include(state));",
+                  "}",
+                  "if (body.status === \"succeeded\") pm.collectionVariables.set(\"extraction_id\", body.result_summary.extraction_id);",
+                  "pm.test(\"Succeeded (worker must be running)\", () => { if ([\"succeeded\",\"failed\",\"cancelled\"].includes(body.status)) pm.expect(body.status).to.eql(\"succeeded\"); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B6 Extraction uses normaliser 1.1, no language warning",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const e = pm.response.json();",
+                  "pm.test(\"Normaliser 1.1 (restart the extractor if this is 1.0)\", () => pm.expect(e.normalizer_version).to.eql(\"1.1\"));",
+                  "pm.test(\"Succeeded\", () => pm.expect(e.status).to.eql(\"succeeded\"));",
+                  "const codes = (e.quality.warnings || []).map(w => w.code);",
+                  "pm.test(\"A TXT file declares no language, so no language warning\", () => pm.expect(codes).to.not.include(\"language_not_english\"));",
+                  "console.log(\"warnings:\", JSON.stringify(codes), \"language:\", e.language);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B7 Normalised text: ligatures expanded, hyphen kept",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=normalized",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "normalized"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.text();",
+                  "pm.test(\"No ligature characters left\", () => pm.expect(/[\\uFB00-\\uFB06]/.test(t)).to.eql(false));",
+                  "pm.test(\"Expanded to letters\", () => { pm.expect(t).to.include(\"first and final\"); pm.expect(t).to.include(\"office confirms\"); pm.expect(t).to.include(\"effect\"); });",
+                  "pm.test(\"Line-end hyphen kept as extracted (D1)\", () => pm.expect(t).to.include(\"infor-\\nmation\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B8 Raw text keeps the original characters",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/extractions/{{extraction_id}}/output?kind=raw",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "extractions",
+                "{{extraction_id}}",
+                "output"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "raw"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const t = pm.response.text();",
+                  "pm.test(\"Raw text still has the ligatures\", () => pm.expect(t).to.include(\"\\uFB01\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "C. Chunk, embed and index (run A)",
+      "item": [
+        {
+          "name": "C1 Request chunking (embed + index)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/chunking-jobs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "chunking-jobs"
+              ]
+            },
+            "description": "Queues a chunking job. When it succeeds the chunker queues embedding, and when embedding succeeds the embedder queues indexing (index = true).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true,\n  \"priority\": 100,\n  \"embed\": true,\n  \"index\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"chunk_job_id\", j.id);",
+                  "pm.test(\"Queued chunking job\", () => { pm.expect(j.job_type).to.eql(\"chunking\"); pm.expect(j.status).to.eql(\"queued\"); });",
+                  "pm.test(\"Configuration snapshot stored on the job\", () => pm.expect(j.parameters).to.be.an(\"object\"));",
+                  "console.log(\"job parameters:\", JSON.stringify(j.parameters));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C2 Poll chunking job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/chunking-jobs/{{chunk_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "chunking-jobs",
+                "{{chunk_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (chunker worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Chunking job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 2000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Chunking job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"chunking_run_id\", body.result_summary.chunking_run_id);",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C3 Find the embedding job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An embedding job exists for this version\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) { pm.collectionVariables.set(\"embed_job_id\", items[0].id); console.log(\"embedding job\", items[0].id, items[0].status); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C4 Poll embedding job (BGE-M3, can take minutes)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs/{{embed_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs",
+                "{{embed_job_id}}"
+              ]
+            },
+            "description": "The first job of an embedder process loads BGE-M3 (about 8 s from the cache; a first-ever run downloads ~2.3 GB). Then about 1 s per chunk on CPU. Polls up to ~4.5 minutes."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Embedding job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 90) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Embedding job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"embedding_run_id\", body.result_summary.embedding_run_id);",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C5 Find the indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An indexing job was chained after embedding\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) {",
+                  "  pm.collectionVariables.set(\"index_job_id\", items[0].id);",
+                  "  pm.test(\"Indexing job names the embedding run\", () => pm.expect(items[0].parameters.embedding_run_id).to.eql(pm.collectionVariables.get(\"embedding_run_id\")));",
+                  "  console.log(\"indexing job\", items[0].id, items[0].status);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C6 Poll indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs/{{index_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs",
+                "{{index_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (indexer worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Indexing job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 60) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Indexing job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") {",
+                  "    const s = body.result_summary;",
+                  "    pm.collectionVariables.set(\"indexing_run_id\", s.indexing_run_id);",
+                  "    pm.collectionVariables.set(\"first_indexing_run_id\", s.indexing_run_id);",
+                  "    pm.collectionVariables.set(\"first_chunking_run_id\", pm.collectionVariables.get(\"chunking_run_id\"));",
+                  "    pm.collectionVariables.set(\"collection_id\", s.collection_id);",
+                  "    pm.test(\"Every point verified\", () => { pm.expect(s.points).to.be.above(0); pm.expect(s.verified).to.eql(s.points); });",
+                  "  }",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "C7 Run A is verified",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs/{{first_indexing_run_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs",
+                "{{first_indexing_run_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"verified\", () => pm.expect(pm.response.json().status).to.eql(\"verified\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "D. Changed settings: run B supersedes A",
+      "description": "Before this folder: change CHUNK_TARGET_TOKENS in .env and restart the API.",
+      "item": [
+        {
+          "name": "D1 Request chunking (embed + index) (changed settings)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/chunking-jobs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "chunking-jobs"
+              ]
+            },
+            "description": "Queues a chunking job. When it succeeds the chunker queues embedding, and when embedding succeeds the embedder queues indexing (index = true).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true,\n  \"priority\": 100,\n  \"embed\": true,\n  \"index\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"chunk_job_id\", j.id);",
+                  "pm.test(\"Queued chunking job\", () => { pm.expect(j.job_type).to.eql(\"chunking\"); pm.expect(j.status).to.eql(\"queued\"); });",
+                  "pm.test(\"Configuration snapshot stored on the job\", () => pm.expect(j.parameters).to.be.an(\"object\"));",
+                  "console.log(\"job parameters:\", JSON.stringify(j.parameters));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D2 Poll chunking job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/chunking-jobs/{{chunk_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "chunking-jobs",
+                "{{chunk_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (chunker worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Chunking job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 2000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Chunking job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"chunking_run_id\", body.result_summary.chunking_run_id);",
+                  "  pm.test(\"A new chunking run (if this fails, change CHUNK_TARGET_TOKENS and restart the API)\", () => pm.expect(body.result_summary.chunking_run_id).to.not.eql(pm.collectionVariables.get(\"first_chunking_run_id\")));",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D3 Find the embedding job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An embedding job exists for this version\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) { pm.collectionVariables.set(\"embed_job_id\", items[0].id); console.log(\"embedding job\", items[0].id, items[0].status); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D4 Poll embedding job (BGE-M3, can take minutes)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs/{{embed_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs",
+                "{{embed_job_id}}"
+              ]
+            },
+            "description": "The first job of an embedder process loads BGE-M3 (about 8 s from the cache; a first-ever run downloads ~2.3 GB). Then about 1 s per chunk on CPU. Polls up to ~4.5 minutes."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Embedding job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 90) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Embedding job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"embedding_run_id\", body.result_summary.embedding_run_id);",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D5 Find the indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An indexing job was chained after embedding\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) {",
+                  "  pm.collectionVariables.set(\"index_job_id\", items[0].id);",
+                  "  pm.test(\"Indexing job names the embedding run\", () => pm.expect(items[0].parameters.embedding_run_id).to.eql(pm.collectionVariables.get(\"embedding_run_id\")));",
+                  "  console.log(\"indexing job\", items[0].id, items[0].status);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D6 Poll indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs/{{index_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs",
+                "{{index_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (indexer worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Indexing job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 60) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Indexing job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") {",
+                  "    const s = body.result_summary;",
+                  "    pm.collectionVariables.set(\"second_indexing_run_id\", s.indexing_run_id);",
+                  "    pm.test(\"A new run B (the settings were changed)\", () => pm.expect(s.indexing_run_id).to.not.eql(pm.collectionVariables.get(\"first_indexing_run_id\")));",
+                  "    pm.test(\"Run A was superseded\", () => pm.expect(s.superseded_runs).to.include(pm.collectionVariables.get(\"first_indexing_run_id\")));",
+                  "  }",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "D7 Run A is superseded, its points kept",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs/{{first_indexing_run_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs",
+                "{{first_indexing_run_id}}"
+              ]
+            },
+            "description": "Its points stay in Qdrant until cleanup. Now restore CHUNK_TARGET_TOKENS and restart the API before E."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"superseded\", () => pm.expect(pm.response.json().status).to.eql(\"superseded\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "E. Original settings: run A re-indexed",
+      "description": "Before this folder: restore CHUNK_TARGET_TOKENS in .env and restart the API.",
+      "item": [
+        {
+          "name": "E1 Request chunking (embed + index) (original settings)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/knowledge/documents/{{doc_id}}/versions/{{version_id}}/chunking-jobs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "documents",
+                "{{doc_id}}",
+                "versions",
+                "{{version_id}}",
+                "chunking-jobs"
+              ]
+            },
+            "description": "Queues a chunking job. When it succeeds the chunker queues embedding, and when embedding succeeds the embedder queues indexing (index = true).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start\": true,\n  \"priority\": 100,\n  \"embed\": true,\n  \"index\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "if (pm.response.code < 300) pm.collectionVariables.set(\"chunk_job_id\", j.id);",
+                  "pm.test(\"Queued chunking job\", () => { pm.expect(j.job_type).to.eql(\"chunking\"); pm.expect(j.status).to.eql(\"queued\"); });",
+                  "pm.test(\"Configuration snapshot stored on the job\", () => pm.expect(j.parameters).to.be.an(\"object\"));",
+                  "console.log(\"job parameters:\", JSON.stringify(j.parameters));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E2 Poll chunking job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/chunking-jobs/{{chunk_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "chunking-jobs",
+                "{{chunk_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (chunker worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Chunking job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 30) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 2000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Chunking job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"chunking_run_id\", body.result_summary.chunking_run_id);",
+                  "  pm.test(\"The original chunking run is reused (if this fails, restore CHUNK_TARGET_TOKENS and restart the API)\", () => { pm.expect(body.result_summary.reused).to.eql(true); pm.expect(body.result_summary.chunking_run_id).to.eql(pm.collectionVariables.get(\"first_chunking_run_id\")); });",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E3 Find the embedding job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An embedding job exists for this version\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) { pm.collectionVariables.set(\"embed_job_id\", items[0].id); console.log(\"embedding job\", items[0].id, items[0].status); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E4 Poll embedding job (BGE-M3, can take minutes)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/embedding-jobs/{{embed_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "embedding-jobs",
+                "{{embed_job_id}}"
+              ]
+            },
+            "description": "The first job of an embedder process loads BGE-M3 (about 8 s from the cache; a first-ever run downloads ~2.3 GB). Then about 1 s per chunk on CPU. Polls up to ~4.5 minutes."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Embedding job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 90) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Embedding job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") pm.collectionVariables.set(\"embedding_run_id\", body.result_summary.embedding_run_id);",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E5 Find the indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "pm.test(\"An indexing job was chained after embedding\", () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) {",
+                  "  pm.collectionVariables.set(\"index_job_id\", items[0].id);",
+                  "  pm.test(\"Indexing job names the embedding run\", () => pm.expect(items[0].parameters.embedding_run_id).to.eql(pm.collectionVariables.get(\"embedding_run_id\")));",
+                  "  console.log(\"indexing job\", items[0].id, items[0].status);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E6 Poll indexing job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-jobs/{{index_job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-jobs",
+                "{{index_job_id}}"
+              ]
+            },
+            "description": "Repeats itself in Collection Runner until the job finishes (indexer worker must be running)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const tries = Number(pm.collectionVariables.get(\"poll_attempts\") || 0) + 1;",
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const done = [\"succeeded\", \"failed\", \"cancelled\"].includes(body.status);",
+                  "console.log(\"Indexing job:\", body.status, \"attempt\", tries, body.error_code || \"\");",
+                  "if (!done && tries < 60) {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", tries);",
+                  "  setTimeout(() => {}, 3000);",
+                  "  if (pm.execution && pm.execution.setNextRequest) pm.execution.setNextRequest(pm.info.requestName);",
+                  "  else postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set(\"poll_attempts\", 0);",
+                  "  pm.test(\"Indexing job finished\", () => pm.expect(done).to.eql(true));",
+                  "  pm.test(\"Succeeded (worker must be running)\", () => {",
+                  "    if (body.status === \"failed\") console.log(\"error:\", body.error_code, body.error_message);",
+                  "    pm.expect(body.status).to.eql(\"succeeded\");",
+                  "  });",
+                  "  if (body.status === \"succeeded\") {",
+                  "    const s = body.result_summary;",
+                  "    pm.test(\"Same run A, indexed again (no indexing_run_busy)\", () => pm.expect(s.indexing_run_id).to.eql(pm.collectionVariables.get(\"first_indexing_run_id\")));",
+                  "    pm.test(\"Points re-verified, none rewritten\", () => { pm.expect(s.reverified).to.eql(true); pm.expect(s.upserted).to.eql(0); });",
+                  "    pm.test(\"Run B superseded in turn\", () => pm.expect(s.superseded_runs).to.include(pm.collectionVariables.get(\"second_indexing_run_id\")));",
+                  "  }",
+                  "  console.log(\"summary:\", JSON.stringify(body.result_summary));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E7 Run A verified again",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs/{{first_indexing_run_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs",
+                "{{first_indexing_run_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"verified, superseded_at cleared\", () => { pm.expect(r.status).to.eql(\"verified\"); pm.expect(r.superseded_at).to.eql(null); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E8 Run B superseded",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs/{{second_indexing_run_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs",
+                "{{second_indexing_run_id}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"superseded\", () => pm.expect(pm.response.json().status).to.eql(\"superseded\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E9 Exactly one verified run for the version",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs?version_id={{version_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs"
+              ],
+              "query": [
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const v = pm.response.json().items.filter(r => r.status === \"verified\");",
+                  "pm.test(\"One verified run, and it is A\", () => { pm.expect(v.length).to.eql(1); pm.expect(v[0].id).to.eql(pm.collectionVariables.get(\"first_indexing_run_id\")); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E10 Cleanup of the serving run -> 409",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/indexing-runs/{{first_indexing_run_id}}/cleanup-jobs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "indexing-runs",
+                "{{first_indexing_run_id}}",
+                "cleanup-jobs"
+              ]
+            },
+            "description": "The run serving the version's current chunks is never cleaned up."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "E11 Collection stats",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/knowledge/vector-collections/{{collection_id}}/stats",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "knowledge",
+                "vector-collections",
+                "{{collection_id}}",
+                "stats"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "pm.test(\"Collection exists\", () => pm.expect(s.exists).to.eql(true));",
+                  "console.log(\"points:\", s.points_count, \"expected (verified runs):\", s.expected_points, \"- run B points remain until its cleanup\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000/api/v1"
+    },
+    {
+      "key": "origin",
+      "value": "http://localhost:5173"
+    },
+    {
+      "key": "owner_email",
+      "value": ""
+    },
+    {
+      "key": "owner_password",
+      "value": ""
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "run_id",
+      "value": ""
+    },
+    {
+      "key": "source_id",
+      "value": ""
+    },
+    {
+      "key": "doc_id",
+      "value": ""
+    },
+    {
+      "key": "version_id",
+      "value": ""
+    },
+    {
+      "key": "job_id",
+      "value": ""
+    },
+    {
+      "key": "extraction_id",
+      "value": ""
+    },
+    {
+      "key": "chunk_job_id",
+      "value": ""
+    },
+    {
+      "key": "chunking_run_id",
+      "value": ""
+    },
+    {
+      "key": "embed_job_id",
+      "value": ""
+    },
+    {
+      "key": "embedding_run_id",
+      "value": ""
+    },
+    {
+      "key": "poll_attempts",
+      "value": "0"
+    },
+    {
+      "key": "crawl_attempts",
+      "value": "0"
+    },
+    {
+      "key": "index_job_id",
+      "value": ""
+    },
+    {
+      "key": "indexing_run_id",
+      "value": ""
+    },
+    {
+      "key": "collection_id",
+      "value": ""
+    },
+    {
+      "key": "first_indexing_run_id",
+      "value": ""
+    },
+    {
+      "key": "second_indexing_run_id",
+      "value": ""
+    },
+    {
+      "key": "first_chunking_run_id",
+      "value": ""
+    }
+  ]
+}
