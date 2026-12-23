@@ -629,8 +629,8 @@ async def test_a_new_version_replaces_the_old_one_only_after_it_is_verified(env:
     assert set(await env.points(row.name)) == await env.expected_ids(erun2, row.space_key)
 
 
-async def test_chunks_of_a_superseded_chunking_run_are_not_retrievable(env: Env) -> None:
-    version_id, crun_id, _, _ = await env.indexed()
+async def _retrieving_agent(env: Env, version_id: uuid.UUID) -> uuid.UUID:
+    """An active version and an agent allowed to retrieve from its source (test data only)."""
     await env.activate(version_id)
     version = await env.get(KnowledgeDocumentVersion, version_id)
     document = await env.get(KnowledgeDocument, version.document_id)
@@ -640,12 +640,91 @@ async def test_chunks_of_a_superseded_chunking_run_are_not_retrievable(env: Env)
             session, env.actor, agent.id, AccessLevel.RETRIEVE, source_id=document.source_id
         )
         await session.commit()
-    old = [c.id for c in await env.chunks.rows(KnowledgeChunk, chunking_run_id=crun_id) if c.qdrant_point_id]
+        return agent.id
+
+
+async def _authorized(env: Env, agent_id: uuid.UUID, ids: list[uuid.UUID], **kwargs: Any) -> set[uuid.UUID]:
     async with env.db.session_factory() as session:
-        assert {c.id for c in await authorize_chunk_ids(session, agent.id, old)} == set(old)
-    await env.chunk_version(version_id, OTHER)
-    async with env.db.session_factory() as session:
-        assert await authorize_chunk_ids(session, agent.id, old) == []  # PostgreSQL stays the boundary
+        return {c.id for c in await authorize_chunk_ids(session, agent_id, ids, **kwargs)}
+
+
+async def _pointed(env: Env, crun_id: uuid.UUID) -> list[uuid.UUID]:
+    return [c.id for c in await env.chunks.rows(KnowledgeChunk, chunking_run_id=crun_id) if c.qdrant_point_id]
+
+
+async def test_retrieval_follows_the_verified_indexing_run_through_rechunking(env: Env) -> None:
+    version_id, crun_id, _, old_run = await env.indexed()
+    agent_id = await _retrieving_agent(env, version_id)
+    old = await _pointed(env, crun_id)
+    assert old and await _authorized(env, agent_id, old) == set(old)
+
+    new_crun = await env.chunk_version(version_id, OTHER)
+    every_new = [c.id for c in await env.chunks.rows(KnowledgeChunk, chunking_run_id=new_crun)]
+    # Re-chunking alone changes nothing: the verified run keeps serving its chunks (Stage 3.8.2).
+    assert await _authorized(env, agent_id, old) == set(old)
+    assert await _authorized(env, agent_id, every_new) == set()
+    new_erun = await env.embed(new_crun)
+    assert await _authorized(env, agent_id, old) == set(old)  # embedded, not yet verified
+    _, new_run = await env.index_run(new_erun)
+
+    new = await _pointed(env, new_crun)
+    assert await _authorized(env, agent_id, old) == set()  # PostgreSQL stays the boundary
+    assert new and await _authorized(env, agent_id, new) == set(new)
+    assert await _authorized(env, agent_id, new, collection_id=new_run.collection_id) == set(new)
+    assert await _authorized(env, agent_id, new, collection_id=uuid.uuid4()) == set()
+    assert new_run.collection_id == old_run.collection_id
+
+
+async def test_a_failed_replacement_never_interrupts_the_verified_chunks(env: Env) -> None:
+    version_id, crun_id, _, old_run = await env.indexed()
+    agent_id = await _retrieving_agent(env, version_id)
+    old = await _pointed(env, crun_id)
+    new_erun = await env.embed(await env.chunk_version(version_id, OTHER))
+    await corrupt_vector(env, new_erun, [float("nan")] * DIMS, fix_checksum=True)
+    job = await env.run(await env.request(new_erun))
+    assert job.status == "failed"
+    assert (await env.get(KnowledgeIndexingRun, old_run.id)).status == "verified"
+    assert await _authorized(env, agent_id, old) == set(old)  # still served
+    with pytest.raises(ConflictError):  # and its points cannot be cleaned up
+        await env.cleanup(old_run.id)
+
+
+async def test_a_superseded_run_is_reindexed_when_its_configuration_is_chosen_again(env: Env) -> None:
+    version_id, crun_id, erun_id, old_run = await env.indexed()
+    row = await env.collection(old_run)
+    agent_id = await _retrieving_agent(env, version_id)
+    old = await _pointed(env, crun_id)
+    other_erun = await env.embed(await env.chunk_version(version_id, OTHER))
+    _, other_run = await env.index_run(other_erun)
+    assert (await env.get(KnowledgeIndexingRun, old_run.id)).status == "superseded"
+    points_before = set(await env.points(row.name))
+
+    assert await env.chunk_version(version_id) == crun_id  # the original configuration again
+    assert await env.embed(crun_id) == erun_id
+    assert await _authorized(env, agent_id, old) == set()  # not served until verified again
+    job, again = await env.index_run(erun_id)
+
+    assert again.id == old_run.id and again.status == "verified" and again.superseded_at is None
+    assert job.result_summary["reverified"] is True and job.result_summary["upserted"] == 0
+    assert job.result_summary["superseded_runs"] == [str(other_run.id)]
+    assert (await env.get(KnowledgeIndexingRun, other_run.id)).status == "superseded"
+    assert set(await env.points(row.name)) == points_before  # points reused, nothing duplicated
+    assert await _authorized(env, agent_id, old) == set(old)
+
+
+async def test_a_run_whose_points_are_being_deleted_is_not_reindexed(env: Env) -> None:
+    version_id, crun_id, erun_id, old_run = await env.indexed()
+    _, _ = await env.index_run(await env.embed(await env.chunk_version(version_id, OTHER)))
+    await env.sql(
+        "UPDATE knowledge_indexing_runs SET status = 'deleting', superseded_at = NULL WHERE id = :id",
+        id=old_run.id,
+    )
+    assert await env.chunk_version(version_id) == crun_id
+    assert await env.embed(crun_id) == erun_id
+    job = await env.run(await env.request(erun_id))
+    assert (job.status, job.error_code) == ("failed", "indexing_run_busy")
+    assert "cleanup" in job.error_message
+    assert (await env.get(KnowledgeIndexingRun, old_run.id)).status == "deleting"
 
 
 # --- Reconciliation ------------------------------------------------------------------------------

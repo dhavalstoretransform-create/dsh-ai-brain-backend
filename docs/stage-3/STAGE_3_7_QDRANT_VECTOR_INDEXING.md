@@ -162,13 +162,15 @@ Mismatched or missing points get one more upsert. If they still differ, the job 
 indexing ──► verified ──► superseded ──► deleting ──► deleted
     │            └──────────────────────► deleting
     └──► failed ─────────────────────────► deleting
+
+superseded ──► indexing   (Stage 3.8.2: its chunking configuration was chosen again)
 ```
 
 | Status | Meaning |
 |---|---|
 | `indexing` | A job is writing points (or the job ended before finishing; reconciliation lists it as stale). |
 | `verified` | Every point has been read back and matches. At most one verified run per version and collection (partial unique index). |
-| `superseded` | A newer verified run of the same version and collection replaced it. Its points remain until cleanup. |
+| `superseded` | A newer verified run of the same version and collection replaced it. Its points remain until cleanup. Since Stage 3.8.2 it can be indexed again (`superseded → indexing`, re-verifying its existing points) when its chunking configuration is chosen again. A `deleting` run is still refused (`indexing_run_busy`). |
 | `failed` | Ended permanently. Partial points may remain until cleanup. |
 | `deleting` / `deleted` | A cleanup job is removing, or has removed and verified the removal of, the run's points. |
 
@@ -248,8 +250,8 @@ reconciliation.
 ## 11. Version replacement and supersession policy
 
 Re-chunking a version (new chunking run → new embedding run → new indexing run):
-- the old chunking run becomes `superseded` in PostgreSQL as soon as the new run exists, so its chunks are no longer retrievable;
-- the old indexing run keeps its points and stays `verified` until the new run is verified, then it becomes `superseded`;
+- the old chunking run becomes `superseded` in PostgreSQL as soon as the new run exists;
+- the old indexing run keeps its points and stays `verified` until the new run is verified, then it becomes `superseded`. Since Stage 3.8.2 the old chunks stay retrievable until that moment (see below);
 - cleanup of the old run is refused until then.
 
 A new document version (v2 replaces the active v1):
@@ -266,9 +268,13 @@ A new document version (v2 replaces the active v1):
 
 Cleanup is refused for the run serving the current chunks.
 
-**Retrieval tightening.** `knowledge.access.retrievable_chunks` now also requires the chunk's
-chunking run to be `current`. Chunks of a superseded run are therefore excluded even while their
-points still exist in Qdrant.
+**Retrieval rule (revised in Stage 3.8.2).** Stage 3.7 required the chunk's chunking run to be
+`current`, which left a version with nothing retrievable between re-chunking and the new run's
+verification. Stage 3.8.2 replaces that condition: a chunk is retrievable only if it is embedded
+in a **verified indexing run** of its version and chunking run (optionally in a given collection),
+in addition to every other access condition. Chunks of a superseded run are excluded as soon as
+the replacing run is verified, even while their points still exist in Qdrant. See
+`STAGE_3_8_2_RETRIEVAL_FOUNDATIONS.md`.
 
 ## 12. API
 
@@ -340,8 +346,8 @@ Stage 3.8 (search and retrieval) can rely on these guarantees:
 - Every verified point's payload carries `chunk_id`, `version_id`, `document_id`, `source_id` and
   `embedding_run_id`. These are keyword-indexed and can be used as pre-filters for efficiency only.
 - Every hit must be re-checked with `knowledge.access.authorize_chunk_ids(session, agent_id,
-  chunk_ids)`. Only active, approved versions, current chunking runs, indexed chunks and agent
-  access rules pass.
+  chunk_ids, collection_id=...)`. Only active, approved versions, chunks of a verified indexing run
+  (Stage 3.8.2) and agent access rules pass.
 - Query embeddings must use the same space as the collection: provider, model, revision,
   dimensions and input format. `knowledge_vector_collections` gives that space for each collection.
 - Superseded points can still exist until cleanup. The PostgreSQL re-check removes them.

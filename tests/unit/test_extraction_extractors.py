@@ -9,6 +9,8 @@ from app.modules.extraction.extractors.docx import DocxExtractor
 from app.modules.extraction.extractors.html import HtmlExtractor, decode_html
 from app.modules.extraction.extractors.pdf import PdfExtractor
 from app.modules.extraction.extractors.txt import TxtExtractor
+from app.modules.extraction.hyphenation import measure
+from app.modules.extraction.normalize import normalize
 from app.modules.extraction.types import (
     ExtractionFailed,
     ExtractionLimits,
@@ -351,6 +353,16 @@ def test_pdf_extracts_pages_in_order_with_boundaries(tmp_path: Path) -> None:
     assert "\f" in result.raw_text
     assert result.metadata["title"] == "Guide" and result.metadata["author"] == "Author"
     assert result.metadata["page_count"] == 2
+
+
+def test_real_pdf_extraction_keeps_line_break_hyphens_and_can_be_measured(tmp_path: Path) -> None:
+    """Stage 3.8.2 D1: a PDF line break after a hyphen survives extraction and normalisation."""
+    data = build_pdf(["The infor-\nmation and the well-\nknown figure"])
+    result = run(tmp_path, data, InputFormat.PDF)
+    text = normalize(result).text
+    assert "infor-\nmation" in text and "well-\nknown" in text
+    stats = measure(text)
+    assert (stats.candidates, stats.lower_lower) == (2, 2)
 
 
 def test_pdf_blank_document_is_empty(tmp_path: Path) -> None:

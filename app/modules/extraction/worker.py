@@ -70,7 +70,7 @@ from app.modules.crawling.scope import CrawlScope, ScopeRejected
 from app.modules.extraction.extractors import get_extractor
 from app.modules.extraction.models import InputKind, KnowledgeExtraction
 from app.modules.extraction.normalize import NORMALIZER_VERSION
-from app.modules.extraction.quality import QUALITY_VERSION
+from app.modules.extraction.quality import QUALITY_VERSION, language_warning
 from app.modules.extraction.runner import SandboxLimits, run_sandboxed
 from app.modules.extraction.service import check_version_eligible
 from app.modules.extraction.types import (
@@ -528,6 +528,9 @@ class ExtractionWorker(LeasedJobWorker):
                         "message": "Canonical URL ignored.",
                     }
                 )
+        language_issue = language_warning(metadata.get("language"))
+        if language_issue is not None and not any(w.get("code") == language_issue["code"] for w in warnings):
+            warnings.append(language_issue)
         quality = {**(outcome.get("quality") or {}), "warnings": warnings}
         document = {
             "provenance": {

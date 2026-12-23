@@ -159,6 +159,13 @@ def test_register_document_starts_discovered(dapi: ApiHelper) -> None:
         ({"title": "x" * 501}, "title"),
         ({"document_type": "spreadsheet"}, "document_type"),
         ({"language": "english"}, "language"),
+        ({"language": "fr"}, "language"),  # English-only platform (Stage 3.8.2)
+        ({"language": "ar"}, "language"),
+        ({"language": "de-DE"}, "language"),
+        ({"language": "en-"}, "language"),
+        ({"language": "eng"}, "language"),
+        ({"language": "en_US"}, "language"),
+        ({"language": "en-Latn-US-x-abcd"}, "language"),  # 17 characters: wider than the column
         ({"published_at": "2026-01-15T10:00:00"}, "published_at"),  # naive datetime
         ({"status": "active"}, "status"),
         ({"current_version_id": str(uuid.uuid4())}, "current_version_id"),
@@ -179,6 +186,19 @@ def test_invalid_registrations(
     )
     assert response.status_code == 422, response.text
     assert field in response.text and "SECRETVALUE" not in response.text
+
+
+@pytest.mark.parametrize("language", ["en", "en-US", "en-GB", "en-us", "en-001", "en-Latn-US"])
+def test_english_language_tags_are_accepted_as_sent(
+    setup: dict[str, Any], dapi: ApiHelper, language: str
+) -> None:
+    body = {"source_id": setup["source_id"], "title": "T", "document_type": "guide", "language": language}
+    created = dapi.send("POST", DOCS, setup["admin"], json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["language"] == language
+    updated = dapi.send("PATCH", f"{DOCS}/{setup['doc_id']}", setup["admin"], json={"language": language})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["language"] == language
 
 
 def test_source_must_exist_and_be_eligible(setup: dict[str, Any], dapi: ApiHelper) -> None:
@@ -418,6 +438,8 @@ def test_patch_permitted_fields_and_audit(setup: dict[str, Any], dapi: ApiHelper
         {"unknown": 1},
         {"title": None},
         {"sensitivity_level": None},
+        {"language": "fr"},  # English-only platform (Stage 3.8.2)
+        {"language": "es-MX"},
         {"canonical_url": "http://10.0.0.1/"},
         {"canonical_url": "https://example.com/?api_key=SECRETVALUE"},
     ],

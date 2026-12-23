@@ -224,6 +224,12 @@ def test_run_status_transitions_never_skip_verification_or_resurrect_without_rei
     )  # via deleting
     assert INDEXING_RUN_TRANSITIONS[IndexingRunStatus.DELETING] == {IndexingRunStatus.DELETED}
     assert INDEXING_RUN_TRANSITIONS[IndexingRunStatus.DELETED] == {IndexingRunStatus.INDEXING}
+    # A superseded run whose chunking configuration is chosen again is re-indexed (re-verified).
+    assert INDEXING_RUN_TRANSITIONS[IndexingRunStatus.SUPERSEDED] == {
+        IndexingRunStatus.DELETING,
+        IndexingRunStatus.INDEXING,
+    }
+    assert IndexingRunStatus.VERIFIED not in INDEXING_RUN_TRANSITIONS[IndexingRunStatus.SUPERSEDED]
 
 
 # --- Qdrant error mapping -------------------------------------------------------------------------

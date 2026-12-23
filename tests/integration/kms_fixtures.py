@@ -5,20 +5,23 @@ tests never rely on seeded rows: they build their own data on a freshly emptied 
 """
 
 import hashlib
+import struct
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.database.session import Database
 from app.modules.authentication.principal import AuthenticatedUser
 from app.modules.chunking.models import KnowledgeChunkingRun
+from app.modules.embeddings.models import KnowledgeChunkEmbedding, KnowledgeEmbeddingRun
 from app.modules.extraction.models import KnowledgeExtraction
+from app.modules.indexing.models import KnowledgeIndexingRun, KnowledgeVectorCollection
 from app.modules.ingestion.models import IngestionJob
 from app.modules.knowledge import service
 from app.modules.knowledge.constants import ApprovalStatus, VersionStatus
@@ -222,6 +225,129 @@ async def make_chunking_run(
     return run
 
 
+FIXTURE_SPACE = "test/fixture-space:4"
+FIXTURE_COLLECTION = "test_fixture_space"
+_FIXTURE_VECTOR = struct.pack("<4f", 0.5, 0.5, 0.5, 0.5)  # unit length, little-endian float32
+
+
+async def fixture_collection(session: AsyncSession) -> KnowledgeVectorCollection:
+    """The database row of a vector collection for fixtures (no Qdrant collection is created)."""
+    row = await session.scalar(
+        select(KnowledgeVectorCollection).where(KnowledgeVectorCollection.space_key == FIXTURE_SPACE)
+    )
+    if row is None:
+        row = KnowledgeVectorCollection(
+            name=FIXTURE_COLLECTION,
+            space_key=FIXTURE_SPACE,
+            provider="fake",
+            model="fixture",
+            dimensions=4,
+            distance="cosine",
+            normalization="l2",
+            input_version="1",
+            config_version=1,
+        )
+        session.add(row)
+        await session.flush()
+    return row
+
+
+async def mark_verified(
+    session: AsyncSession,
+    run: KnowledgeChunkingRun,
+    chunks: list[KnowledgeChunk],
+    *,
+    collection: KnowledgeVectorCollection | None = None,
+) -> KnowledgeIndexingRun:
+    """Record ``chunks`` as embedded and verified in Qdrant, as the Stage 3.6/3.7 workers would.
+
+    Retrieval serves only chunks of a verified indexing run (Stage 3.8.2), so access tests that
+    skip the workers build this constraint-valid chain: embedding run -> chunk embeddings ->
+    verified indexing run. Earlier current/verified runs of the version are superseded first.
+    """
+    collection = collection or await fixture_collection(session)
+    now = datetime.now(UTC)
+    job = IngestionJob(
+        job_type="indexing",
+        status="succeeded",
+        version_id=run.version_id,
+        document_id=run.document_id,
+        source_id=run.source_id,
+        started_at=now,
+        finished_at=now,
+    )
+    session.add(job)
+    await session.execute(
+        update(KnowledgeEmbeddingRun)
+        .where(
+            KnowledgeEmbeddingRun.version_id == run.version_id,
+            KnowledgeEmbeddingRun.space_key == collection.space_key,
+            KnowledgeEmbeddingRun.status == "current",
+        )
+        .values(status="superseded", superseded_at=now)
+    )
+    await session.execute(
+        update(KnowledgeIndexingRun)
+        .where(
+            KnowledgeIndexingRun.version_id == run.version_id,
+            KnowledgeIndexingRun.collection_id == collection.id,
+            KnowledgeIndexingRun.status == "verified",
+        )
+        .values(status="superseded", superseded_at=now)
+    )
+    await session.flush()
+    erun = KnowledgeEmbeddingRun(
+        job_id=job.id,
+        chunking_run_id=run.id,
+        version_id=run.version_id,
+        provider=collection.provider,
+        model=collection.model,
+        dimensions=collection.dimensions,
+        space_key=collection.space_key,
+        input_version=collection.input_version,
+        tokenizer="fixture",
+        normalization="l2",
+        chunk_count=len(chunks),
+        embedded_count=len(chunks),
+        reused_count=0,
+        input_tokens=0,
+        request_count=0,
+        retry_count=0,
+        failed_batch_count=0,
+        duration_ms=0,
+    )
+    session.add(erun)
+    await session.flush()
+    session.add_all(
+        KnowledgeChunkEmbedding(
+            embedding_run_id=erun.id,
+            chunking_run_id=run.id,
+            chunk_id=chunk.id,
+            space_key=collection.space_key,
+            dimensions=collection.dimensions,
+            input_sha256=chunk.content_hash,
+            vector=_FIXTURE_VECTOR,
+            vector_sha256=hashlib.sha256(_FIXTURE_VECTOR).hexdigest(),
+        )
+        for chunk in chunks
+    )
+    indexing = KnowledgeIndexingRun(
+        job_id=job.id,
+        embedding_run_id=erun.id,
+        chunking_run_id=run.id,
+        version_id=run.version_id,
+        collection_id=collection.id,
+        status="verified",
+        point_count=len(chunks),
+        upserted_count=len(chunks),
+        verified_count=len(chunks),
+        verified_at=now,
+    )
+    session.add(indexing)
+    await session.flush()
+    return indexing
+
+
 async def add_chunks(
     session: AsyncSession,
     version: KnowledgeDocumentVersion,
@@ -243,7 +369,7 @@ async def add_chunks(
             content_hash=sha(f"{version.id}-{i}"),
             token_count=4,
             indexing_status="indexed" if indexed else "pending",
-            qdrant_collection="knowledge" if indexed else None,
+            qdrant_collection=FIXTURE_COLLECTION if indexed else None,
             qdrant_point_id=uuid.uuid4() if indexed else None,
             indexed_at=datetime.now(UTC) if indexed else None,
         )
@@ -251,6 +377,8 @@ async def add_chunks(
     ]
     session.add_all(chunks)
     await session.flush()
+    if indexed:
+        await mark_verified(session, run, chunks)
     return chunks
 
 

@@ -57,7 +57,7 @@ INDEXING_RUN_TRANSITIONS: dict[IndexingRunStatus, frozenset[IndexingRunStatus]] 
         {IndexingRunStatus.SUPERSEDED, IndexingRunStatus.DELETING, IndexingRunStatus.INDEXING}
     ),
     IndexingRunStatus.FAILED: frozenset({IndexingRunStatus.INDEXING, IndexingRunStatus.DELETING}),
-    IndexingRunStatus.SUPERSEDED: frozenset({IndexingRunStatus.DELETING}),
+    IndexingRunStatus.SUPERSEDED: frozenset({IndexingRunStatus.DELETING, IndexingRunStatus.INDEXING}),
     IndexingRunStatus.DELETING: frozenset({IndexingRunStatus.DELETED}),
     IndexingRunStatus.DELETED: frozenset({IndexingRunStatus.INDEXING}),
 }

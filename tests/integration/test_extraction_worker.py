@@ -846,6 +846,21 @@ async def test_out_of_scope_canonical_is_dropped_with_a_warning(env: Env) -> Non
     assert "canonical_out_of_scope" in [w["code"] for w in row.quality["warnings"]]
 
 
+@pytest.mark.parametrize(("lang", "warned"), [("fr", True), ("de-DE", True), ("en-GB", False), ("", False)])
+async def test_non_english_language_declarations_are_warned_not_rejected(
+    env: Env, lang: str, warned: bool
+) -> None:
+    html = PAGE_HTML.replace('<html lang="en">', f'<html lang="{lang}">' if lang else "<html>")
+    source_id, page_id = await page_setup(env, html=html)
+    job_id = await request_page(env, source_id, page_id)
+    await env.worker().run_once()
+    assert (await env.get(IngestionJob, job_id)).status == "succeeded"  # a warning, never a failure
+    (row,) = await env.extractions(page_id=page_id)
+    codes = [w["code"] for w in row.quality["warnings"]]
+    assert ("language_not_english" in codes) is warned
+    assert codes.count("language_not_english") <= 1
+
+
 async def test_page_jobs_freeze_the_crawl_configuration(env: Env) -> None:
     source_id, page_id = await page_setup(env)
     job_id = await request_page(env, source_id, page_id)

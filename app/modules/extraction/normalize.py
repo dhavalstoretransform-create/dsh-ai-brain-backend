@@ -6,6 +6,11 @@ never touches the original file. What it does:
 * Unicode NFC; no-break and other space separators become a plain space; zero-width space,
   word joiner, BOM and soft hyphen are removed (ZWJ / ZWNJ are kept: they carry meaning in
   several scripts); control characters other than newline are removed.
+* Latin typographic ligatures (U+FB00-FB06: ff, fi, fl, ffi, ffl, long-s t, st) are expanded to
+  their letters, so "\ufb01nance" is searchable as "finance". Nothing else is folded (no NFKC).
+* Hyphens at line ends are kept as extracted, in every format ("infor-\nmation" stays split).
+  Rejoining PDF line-break hyphenation is deferred until it has been measured on real
+  extractions (Stage 3.8.2 decision D1; see ``app.modules.extraction.hyphenation``).
 * Whitespace: runs of spaces collapse, lines are trimmed, at most one blank line between blocks
   (preformatted text keeps its inner spacing).
 * Structure is rendered as plain, Markdown-like text: ``#`` headings, ``-`` list items indented
@@ -28,18 +33,27 @@ from typing import Any
 
 from app.modules.extraction.types import ExtractionResult, Section, SectionKind
 
-NORMALIZER_VERSION = "1.0"
+NORMALIZER_VERSION = "1.1"
 
 _REMOVE = dict.fromkeys(map(ord, "\u200b\u2060\ufeff\u00ad\u180e"), None)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _SPACES = re.compile(r"[^\S\n]+")
 _BLANKS = re.compile(r"\n{3,}")
 _WORD = re.compile(r"\w+", re.UNICODE)
+_LIGATURES = {
+    0xFB00: "ff",
+    0xFB01: "fi",
+    0xFB02: "fl",
+    0xFB03: "ffi",
+    0xFB04: "ffl",
+    0xFB05: "st",  # long s + t
+    0xFB06: "st",
+}
 
 
 def clean_text(text: str, *, preformatted: bool = False) -> str:
     text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
-    text = text.translate(_REMOVE)
+    text = text.translate(_REMOVE).translate(_LIGATURES)
     if preformatted:
         text = text.replace("\t", "    ")
         text = _CONTROL.sub("", text)

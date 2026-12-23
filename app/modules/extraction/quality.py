@@ -41,7 +41,22 @@ _MESSAGES = {
     "html_depth_truncated": ("info", "The page is nested very deeply; deep elements were flattened."),
     "unknown_charset": ("warning", "The declared character set is unknown; UTF-8 was assumed."),
     "robots_noindex": ("info", "The page asks not to be indexed (robots meta tag)."),
+    "language_not_english": ("warning", "The content declares a language other than English."),
 }
+
+
+def is_english(language: object) -> bool:
+    """True when a declared language tag's primary subtag is English (en, en-GB, EN_us)."""
+    primary = str(language).strip().replace("_", "-").split("-", 1)[0]
+    return primary.lower() == "en"
+
+
+def language_warning(language: object) -> dict[str, str] | None:
+    """The ``language_not_english`` warning for a declared non-English language, else ``None``.
+    A missing declaration is not a warning: most PDFs and plain-text files declare none."""
+    if language is None or not str(language).strip() or is_english(language):
+        return None
+    return _warning("language_not_english")
 
 
 def _warning(code: str) -> dict[str, str]:

@@ -17,10 +17,16 @@ Resolution for one agent and one document (first match wins):
 6. No rule                                          -> deny        (default deny)
 
 ``metadata`` lets an agent know a document exists (title, URL, references); ``retrieve`` and
-``full`` allow chunk text. Chunks also need ``indexing_status = 'indexed'`` and must belong to
-the document's current version, so chunks of superseded versions are never returned. Since
-Stage 3.7 they must also belong to that version's *current* chunking run: points of an older
-run stay in Qdrant until cleanup, and this check keeps them out of every result.
+``full`` allow chunk text.
+
+Which chunks of the current version are served (Stage 3.8.2): the chunks embedded in the
+version's **verified indexing run** (``knowledge_indexing_runs.status = 'verified'``, at most
+one per version and collection). Chunks of superseded versions, of other runs (older or newer,
+whose points may still be in Qdrant until cleanup) and section parents (never embedded) are
+never returned. While a version is re-chunked, its previous verified run keeps serving until the
+new run is verified, which supersedes it in the same transaction, so content never disappears
+from retrieval in between. Pass ``collection_id`` to accept only chunks verified in the
+collection that was searched.
 """
 
 import uuid
@@ -32,12 +38,12 @@ from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.modules.chunking.models import KnowledgeChunkingRun, RunStatus
+from app.modules.embeddings.models import KnowledgeChunkEmbedding
+from app.modules.indexing.models import IndexingRunStatus, KnowledgeIndexingRun
 from app.modules.knowledge.constants import (
     SENSITIVITY_RANK,
     AccessLevel,
     ApprovalStatus,
-    ChunkIndexingStatus,
     DocumentStatus,
     SensitivityLevel,
     SourceStatus,
@@ -177,8 +183,11 @@ def _rank(column: ColumnElement[str], ranks: dict[str, int]) -> ColumnElement[in
     return case(ranks, value=column, else_=len(ranks))
 
 
-def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> Select[tuple[KnowledgeChunk]]:
-    """SELECT of every chunk the agent may retrieve right now (same rules as ``decide``)."""
+def retrievable_chunks(
+    agent_id: uuid.UUID, *, collection_id: uuid.UUID | None = None, now: datetime | None = None
+) -> Select[tuple[KnowledgeChunk]]:
+    """SELECT of every chunk the agent may retrieve right now (same rules as ``decide``), limited
+    to chunks of the current version's verified indexing run (in ``collection_id`` if given)."""
     now = now or datetime.now(UTC)
     doc_rule = aliased(KnowledgeAgentAccess)
     src_rule = aliased(KnowledgeAgentAccess)
@@ -190,6 +199,23 @@ def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> S
         doc_rule.access_level,
         case((sensitivity_rank >= restricted, None), else_=src_rule.access_level),
     )
+    # The chunk is embedded in its version's verified indexing run (EXISTS: a version verified in
+    # several collections must not return a chunk twice).
+    serving = (
+        select(KnowledgeIndexingRun.id)
+        .join(
+            KnowledgeChunkEmbedding,
+            KnowledgeChunkEmbedding.embedding_run_id == KnowledgeIndexingRun.embedding_run_id,
+        )
+        .where(
+            KnowledgeIndexingRun.version_id == KnowledgeChunk.version_id,
+            KnowledgeIndexingRun.chunking_run_id == KnowledgeChunk.chunking_run_id,
+            KnowledgeIndexingRun.status == IndexingRunStatus.VERIFIED.value,
+            KnowledgeChunkEmbedding.chunk_id == KnowledgeChunk.id,
+            *([KnowledgeIndexingRun.collection_id == collection_id] if collection_id is not None else []),
+        )
+        .exists()
+    )
     return (
         select(KnowledgeChunk)
         .join(
@@ -200,13 +226,6 @@ def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> S
             ),
         )
         .join(KnowledgeDocumentVersion, KnowledgeDocumentVersion.id == KnowledgeChunk.version_id)
-        .join(
-            KnowledgeChunkingRun,
-            and_(
-                KnowledgeChunkingRun.id == KnowledgeChunk.chunking_run_id,
-                KnowledgeChunkingRun.status == RunStatus.CURRENT.value,
-            ),
-        )
         .join(KnowledgeSource, KnowledgeSource.id == KnowledgeDocument.source_id)
         .join(KnowledgeAgent, KnowledgeAgent.id == agent_id)
         .outerjoin(
@@ -231,7 +250,7 @@ def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> S
             KnowledgeDocument.status == DocumentStatus.ACTIVE,
             KnowledgeDocumentVersion.status == VersionStatus.ACTIVE,
             KnowledgeDocumentVersion.approval_status == ApprovalStatus.APPROVED,
-            KnowledgeChunk.indexing_status == ChunkIndexingStatus.INDEXED,
+            serving,
             sensitivity_rank <= _rank(KnowledgeAgent.max_sensitivity_level, SENSITIVITY_RANK),
             level.in_([level_.value for level_ in CONTENT_LEVELS]),
         )
@@ -239,13 +258,18 @@ def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> S
 
 
 async def authorize_chunk_ids(
-    session: AsyncSession, agent_id: uuid.UUID, chunk_ids: Sequence[uuid.UUID], *, now: datetime | None = None
+    session: AsyncSession,
+    agent_id: uuid.UUID,
+    chunk_ids: Sequence[uuid.UUID],
+    *,
+    collection_id: uuid.UUID | None = None,
+    now: datetime | None = None,
 ) -> list[KnowledgeChunk]:
-    """Re-check candidate chunks (e.g. Qdrant hits) and return only the permitted ones, in input order."""
+    """Re-check candidate chunks (e.g. Qdrant hits) and return only the permitted ones, in input
+    order. Pass the searched ``collection_id`` so only chunks verified in it are accepted."""
     if not chunk_ids:
         return []
-    rows = (
-        await session.execute(retrievable_chunks(agent_id, now=now).where(KnowledgeChunk.id.in_(chunk_ids)))
-    ).scalars()
+    statement = retrievable_chunks(agent_id, collection_id=collection_id, now=now)
+    rows = (await session.execute(statement.where(KnowledgeChunk.id.in_(chunk_ids)))).scalars()
     allowed = {chunk.id: chunk for chunk in rows}
     return [allowed[chunk_id] for chunk_id in chunk_ids if chunk_id in allowed]

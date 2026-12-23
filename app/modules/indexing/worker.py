@@ -328,7 +328,8 @@ class IndexingWorker(_IndexWorkerBase):
                 )
                 .with_for_update()
             )
-            reverify = False
+            reverify = False  # existing points are checked before anything is written
+            serving = False  # the run keeps serving retrieval while it is re-checked
             if run is None:
                 run = KnowledgeIndexingRun(
                     id=uuid.uuid4(),
@@ -340,18 +341,25 @@ class IndexingWorker(_IndexWorkerBase):
                     status=IndexingRunStatus.INDEXING.value,
                 )
                 session.add(run)
-            elif run.status in (IndexingRunStatus.SUPERSEDED, IndexingRunStatus.DELETING):
-                raise JobFailure("indexing_run_busy", f"The indexing run is {run.status}.")
+            elif run.status == IndexingRunStatus.DELETING:
+                raise JobFailure(
+                    "indexing_run_busy",
+                    "The indexing run's points are being deleted; finish or retry the cleanup first.",
+                )
             else:
-                reverify = run.status == IndexingRunStatus.VERIFIED  # keeps serving while re-checked
-                if not reverify:
+                serving = run.status == IndexingRunStatus.VERIFIED
+                # A superseded run (its chunking configuration was chosen again) still has its points:
+                # re-check them instead of rewriting, and serve again only once verified.
+                reverify = serving or run.status == IndexingRunStatus.SUPERSEDED
+                if not serving:
                     run.status = IndexingRunStatus.INDEXING.value
+                    run.superseded_at = None  # only 'superseded' rows carry it (database check)
                 run.job_id = job_id
             run.point_count = expected
             run.batch_size = self._limits.batch_size
             run.started_at = _now()
             run.last_error_code = None
-            if not reverify:
+            if not serving:
                 run.upserted_count = run.verified_count = run.missing_count = run.failed_count = 0
                 run.batch_count = run.retry_count = run.qdrant_ms = run.duration_ms = 0
             await session.flush()

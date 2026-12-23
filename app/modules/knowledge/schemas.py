@@ -191,8 +191,10 @@ class ReferencePage(BaseModel):
 # --- Documents (Stage 3.3) ----------------------------------------------------------------------
 
 DocumentTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+# English-only platform (Stage 3.8.2, D2): "en" or any "en-*" tag (en-US, en-GB, en-001,
+# en-Latn-US), stored as sent, at most 16 characters (the column width). Others: 422.
 Language = Annotated[
-    str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+    str, StringConstraints(strip_whitespace=True, max_length=16, pattern=r"^en(-[A-Za-z0-9]{1,8})*$")
 ]
 ChangeSummary = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_REASON_LENGTH)]
 

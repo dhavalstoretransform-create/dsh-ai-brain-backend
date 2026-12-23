@@ -1,7 +1,8 @@
 """Stage 3.5 normalisation (conservative, versioned) and quality validation (warnings only)."""
 
+from app.modules.extraction.hyphenation import measure
 from app.modules.extraction.normalize import NORMALIZER_VERSION, clean_text, normalize
-from app.modules.extraction.quality import assess
+from app.modules.extraction.quality import assess, is_english, language_warning
 from app.modules.extraction.types import ExtractionResult, ExtractionStatus, Section, SectionKind
 
 
@@ -85,6 +86,65 @@ def test_normalize_does_not_decode_entities_again() -> None:
     assert normalize(result([para("AT&amp;T &lt;b&gt;")])).text == "AT&amp;T &lt;b&gt;\n"
 
 
+def test_clean_text_expands_latin_ligatures_only() -> None:
+    assert clean_text("\ufb01nance \ufb02ow e\ufb00ort o\ufb03ce ba\ufb04e \ufb05op \ufb06ar") == (
+        "finance flow effort office baffle stop star"
+    )
+    assert clean_text("\ufb01x", preformatted=True) == "fix"
+    assert (
+        clean_text("x\u00b2 \u2460") == "x\u00b2 \u2460"
+    )  # no NFKC folding of other compatibility characters
+
+
+def pdf(sections: list[Section]) -> ExtractionResult:
+    return ExtractionResult(
+        extractor="pdf",
+        extractor_version="1.0",
+        engine="t",
+        raw_text="\n\n".join(s.text for s in sections),
+        sections=sections,
+    )
+
+
+HYPHENATED = "the infor-\nmation was well-\nknown\nAnglo-\nSaxon COVID-\n19 and self-aware\nend-\n"
+
+
+def test_normalize_keeps_line_break_hyphens_in_pdfs_and_other_formats() -> None:
+    """Stage 3.8.2 D1: no rejoining until the measurement has been reviewed."""
+    expected = "the infor-\nmation was well-\nknown\nAnglo-\nSaxon COVID-\n19 and self-aware\nend-\n"
+    assert normalize(pdf([para(HYPHENATED)])).text == expected
+    assert normalize(result([para(HYPHENATED)])).text == expected
+
+
+def test_hyphenation_measurement_classifies_candidates_without_text() -> None:
+    text = (
+        "Line-break infor-\nmation and information again.\n"  # joined form elsewhere
+        "A well-\nknown and well-known idea.\n"  # hyphenated form elsewhere
+        "Some exam-\nple words.\n"  # no evidence
+        "The Anglo-\nSaxon and COVID-\n19 cases.\n"  # capitalised; digit is not a candidate
+    )
+    stats = measure(text)
+    assert stats.as_dict() == {
+        "line_count": 9,
+        "candidates": 4,
+        "lower_lower": 3,
+        "capitalised_continuation": 1,
+        "joined_elsewhere": 1,
+        "hyphenated_elsewhere": 1,
+        "both": 0,
+        "no_evidence": 1,
+    }
+    assert all(isinstance(v, int) for v in stats.as_dict().values())  # counts only, never words
+    assert measure("").candidates == 0 and measure("no hyphens here").line_count == 1
+    total = measure(text)
+    total.add(measure(text))
+    assert total.candidates == 8
+
+
+def test_normalizer_version_was_bumped_for_ligature_expansion() -> None:
+    assert NORMALIZER_VERSION == "1.1"
+
+
 def test_normalize_empty() -> None:
     normalized = normalize(result([]))
     assert normalized.text == "" and normalized.char_count == 0
@@ -151,3 +211,18 @@ def test_quality_ocr_required_and_extractor_warnings_are_passed_on() -> None:
 def test_quality_report_never_contains_text() -> None:
     report = check(result([para(GOOD + " SECRET-PHRASE")]))
     assert "SECRET-PHRASE" not in str(report)
+
+
+def test_language_warning_only_for_declared_non_english_content() -> None:
+    for tag in ("en", "en-GB", "EN-us", "en_US", " en "):
+        assert is_english(tag) and language_warning(tag) is None
+    for tag in (None, "", "  "):
+        assert language_warning(tag) is None  # no declaration: nothing to warn about
+    for tag in ("fr", "ar", "de-DE", "eng-x", "english"):
+        warning = language_warning(tag)
+        assert warning is not None and warning["code"] == "language_not_english"
+        assert warning == {
+            "code": "language_not_english",
+            "severity": "warning",
+            "message": "The content declares a language other than English.",
+        }  # a fixed message: the declared value is never echoed into the report
