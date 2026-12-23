@@ -65,8 +65,16 @@ def _event(
 
 
 async def _locked_job(session: AsyncSession, job_id: uuid.UUID) -> IngestionJob:
+    # populate_existing: the session may already hold this job from an earlier unlocked read.
+    # Without it SQLAlchemy keeps that stale copy, and a transition would be checked against a
+    # status another transaction has since changed (e.g. cancelling a job that just succeeded).
     job = (
-        await session.execute(select(IngestionJob).where(IngestionJob.id == job_id).with_for_update())
+        await session.execute(
+            select(IngestionJob)
+            .where(IngestionJob.id == job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     ).scalar_one_or_none()
     if job is None:
         raise NotFoundError()

@@ -17,8 +17,9 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError
 from app.database.session import Database
@@ -335,6 +336,27 @@ async def test_identical_reprocessing_reuses_the_existing_result(env: Env) -> No
     assert "extraction.reused" in await env.audit(version_id)
 
 
+@pytest.mark.parametrize("damage", ["deleted", "truncated"])
+async def test_a_damaged_result_is_never_reused(env: Env, damage: str) -> None:
+    """Regression: reuse used to check the database only, so a result whose stored objects were
+    lost or damaged was handed out as "reused" forever. Now the job fails visibly instead."""
+    doc_id, version_id = await env.version()
+    await env.request(doc_id, version_id)
+    await env.worker().run_once()
+    (row,) = await env.extractions(version_id=version_id)
+    target = env.root / row.normalized_text_key
+    if damage == "deleted":
+        target.unlink()
+    else:
+        target.write_bytes(target.read_bytes()[:-1])
+    second = await env.request(doc_id, version_id)
+    await env.worker().run_once()
+    job = await env.get(IngestionJob, second)
+    assert (job.status, job.error_code) == ("failed", "stored_result_missing")  # permanent: no retry
+    assert "reused" not in job.result_summary
+    assert [r.id for r in await env.extractions(version_id=version_id)] == [row.id]
+
+
 async def test_new_normalizer_version_adds_history_and_keeps_old_results(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -470,6 +492,87 @@ async def test_cancel_during_extraction_discards_the_result(env: Env) -> None:
     assert job.status == "cancelled" and job.lease_expires_at is None
     assert await env.extractions() == []
     assert env.objects() == []  # stored outputs were deleted again
+
+
+async def test_error_after_the_commit_keeps_the_stored_result(env: Env) -> None:
+    """Regression: an error that arrives after PostgreSQL committed (a lost COMMIT
+    acknowledgement) used to delete the objects of the committed row, leaving a result that
+    could never be read. The objects are now deleted only once the row is confirmed absent."""
+    doc_id, version_id = await env.version()
+    job_id = await env.request(doc_id, version_id)
+
+    def mark(session: Session, *_: Any) -> None:
+        if any(isinstance(obj, KnowledgeExtraction) for obj in session.new):
+            session.info["extraction_inserted"] = True
+
+    def lose_acknowledgement(session: Session) -> None:
+        if session.info.pop("extraction_inserted", False):
+            raise ConnectionResetError("connection lost after COMMIT")
+
+    event.listen(Session, "before_flush", mark)
+    event.listen(Session, "after_commit", lose_acknowledgement)
+    try:
+        await env.worker().run_once()
+    finally:
+        event.remove(Session, "before_flush", mark)
+        event.remove(Session, "after_commit", lose_acknowledgement)
+
+    job = await env.get(IngestionJob, job_id)
+    (row,) = await env.extractions(version_id=version_id)
+    assert job.status == "succeeded" and job.result_summary["extraction_id"] == str(row.id)
+    assert len(env.objects()) == 3  # kept: they belong to the committed row
+    async with env.db.session_factory() as session:
+        _, data = await extraction_service.read_extraction_output(
+            session, env.actor, row.id, "normalized", env.storage
+        )
+    assert hashlib.sha256(data).hexdigest() == row.normalized_text_sha256
+
+
+async def test_error_before_the_commit_still_deletes_the_stored_objects(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id, version_id = await env.version()
+    job_id = await env.request(doc_id, version_id)
+
+    def broken_audit(*_: Any, **__: Any) -> None:
+        raise ConnectionResetError("connection lost before COMMIT")
+
+    monkeypatch.setattr("app.modules.extraction.worker.record_knowledge_event", broken_audit)
+    await env.worker().run_once()
+    assert await env.extractions() == []
+    assert env.objects() == []  # the transaction rolled back, so nothing references them
+    assert (await env.get(IngestionJob, job_id)).status == "queued"  # retried as transient
+
+
+async def test_job_actions_check_the_latest_status_not_a_stale_copy(env: Env) -> None:
+    """Regression: the API read the job, then locked it without refreshing that copy, so a
+    transition was checked against an outdated status."""
+    # Another admin cancels a pending job; a 'start' prepared from the older read must not
+    # bring it back.
+    doc_id, version_id = await env.version()
+    pending = await env.request(doc_id, version_id, start=False)
+    async with env.db.session_factory() as session:
+        # Held like change_job holds it between its unlocked read and the lock (the session's
+        # identity map is weak: an unreferenced copy would simply be reloaded).
+        held = await extraction_service.get_job(session, env.actor, pending)
+        assert held.status == "pending"
+        await env.change(pending, "cancel")
+        with pytest.raises(ConflictError, match="cannot move from"):
+            await extraction_service.change_job(session, env.actor, pending, "start")
+    assert (await env.get(IngestionJob, pending)).status == "cancelled"
+
+    # The worker finishes a job while an admin's request still holds it as 'queued': a cancel
+    # must not overwrite the succeeded job.
+    doc_id, version_id = await env.version()
+    queued = await env.request(doc_id, version_id)
+    async with env.db.session_factory() as session:
+        held = await extraction_service.get_job(session, env.actor, queued)
+        assert held.status == "queued"
+        assert await env.worker().run_once() == queued
+        with pytest.raises(ConflictError, match="cannot move from"):
+            await extraction_service.change_job(session, env.actor, queued, "cancel")
+    job = await env.get(IngestionJob, queued)
+    assert job.status == "succeeded" and len(await env.extractions(version_id=version_id)) == 1
 
 
 async def test_lost_lease_stops_the_running_extraction(env: Env) -> None:

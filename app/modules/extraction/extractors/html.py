@@ -351,9 +351,12 @@ def _valid_codec(name: str | None) -> str | None:
     if not name:
         return None
     try:
-        return codecs.lookup(name).name
+        info = codecs.lookup(name)
     except LookupError:
         return None
+    # codecs.lookup also knows bytes-to-bytes and str-to-str codecs (base64, hex, zlib, rot13)
+    # that cannot decode text: a page declaring one is treated like an unknown charset.
+    return info.name if getattr(info, "_is_text_encoding", True) else None
 
 
 def decode_html(data: bytes, content_type: str | None) -> tuple[str, str, list[str]]:

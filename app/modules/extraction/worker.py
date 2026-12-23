@@ -21,7 +21,9 @@ Per job:
    lease. Losing the lease (cancelled job, takeover) kills the child and discards the result.
 5. Store raw text, normalised text and the metadata document as private objects under
    generated keys, then, in one fenced transaction, insert the ``knowledge_extractions`` row,
-   complete the job and audit. If that transaction fails, the stored objects are deleted again.
+   complete the job and audit. If that transaction fails, the stored objects are deleted again,
+   but only once the row is confirmed absent (a lost COMMIT acknowledgement may hide a commit).
+   A result is reused only while its stored objects are present with their recorded sizes.
 
 Failures are recorded with a stable code. Transient ones (network, storage, crashed child) are
 retried automatically with exponential backoff while ``retry_count < max_retries``; permanent
@@ -338,6 +340,7 @@ class ExtractionWorker:
         extractor = get_extractor(item.format)
         reused = await self._reusable(item, extractor.format.value, extractor.version)
         if reused is not None:
+            await self._verify_stored_result(reused)
             await self._complete_reused(job_id, item, reused)
             return
 
@@ -710,6 +713,7 @@ class ExtractionWorker:
                 raise
         normalized = outcome.get("normalized") or {}
         row = KnowledgeExtraction(
+            id=uuid.uuid4(),  # known before the commit, to tell whether a failed commit landed
             **self._base_row(job_id, item),
             extractor=str(outcome["extractor"])[:32],
             extractor_version=str(outcome["extractor_version"])[:16],
@@ -762,10 +766,11 @@ class ExtractionWorker:
             reused = await self._reusable(item, row.extractor, row.extractor_version)
             if reused is None:
                 raise
+            await self._verify_stored_result(reused)
             await self._complete_reused(job_id, item, reused)  # a concurrent identical result won
             return
         except BaseException:
-            await self._discard(stored)
+            await self._discard_unless_committed(row.id, stored)
             raise
         log_event(
             "extraction.completed",
@@ -775,6 +780,63 @@ class ExtractionWorker:
             chars=row.char_count,
             warnings=len(warnings),
         )
+
+    async def _verify_stored_result(self, extraction_id: uuid.UUID) -> None:
+        """Reuse only a result whose stored objects are all still present with their recorded
+        sizes (checksums are verified again on every read). A damaged result is never handed out
+        as "reused": the job fails permanently with ``stored_result_missing`` so it is visible."""
+        async with self._sessions() as session:
+            row = await session.get(KnowledgeExtraction, extraction_id)
+        if row is None:  # pragma: no cover - rows are append-only and never deleted
+            raise JobFailure("stored_result_missing", "The reusable result no longer exists.")
+        expected = [
+            (row.raw_text_key, row.raw_text_bytes),
+            (row.normalized_text_key, row.normalized_text_bytes),
+            (row.metadata_key, row.metadata_bytes),
+        ]
+        try:
+            for key, size in expected:
+                if key is None:
+                    continue
+                info = await self._storage.get_metadata(key)
+                if info is None or info.size != size:
+                    log_event("extraction.stored_result_missing", extraction_id=str(extraction_id))
+                    raise JobFailure(
+                        "stored_result_missing",
+                        "The stored result for this input is missing or damaged.",
+                    )
+        except (OSError, StorageError) as exc:
+            raise JobFailure(
+                "storage_error", "The stored result could not be checked.", retryable=True
+            ) from exc
+
+    async def _discard_unless_committed(self, extraction_id: uuid.UUID | None, stored: list[_Stored]) -> None:
+        """Clean up after a failed completion transaction, but never on a guess.
+
+        The error may arrive after PostgreSQL already committed (the connection dropped or the
+        task was cancelled while waiting for the COMMIT acknowledgement). Deleting the objects
+        then would leave a committed row pointing at nothing. So the objects are deleted only
+        once the row is confirmed absent; if that cannot be checked they are kept (an orphaned
+        object is harmless, a broken result is not)."""
+        if extraction_id is not None:
+            try:
+                async with self._sessions() as session:
+                    committed = await session.scalar(
+                        select(func.count())
+                        .select_from(KnowledgeExtraction)
+                        .where(KnowledgeExtraction.id == extraction_id)
+                    )
+            except Exception:  # any doubt means keep the objects
+                logger.warning(
+                    "extraction.cleanup_skipped",
+                    exc_info=True,
+                    extra={"extraction_event": "extraction.cleanup_skipped", "reason": "unknown"},
+                )
+                return
+            if committed:
+                log_event("extraction.cleanup_skipped", reason="committed", extraction_id=str(extraction_id))
+                return
+        await self._discard(stored)
 
     async def _discard(self, stored: list[_Stored]) -> None:
         for item in stored:

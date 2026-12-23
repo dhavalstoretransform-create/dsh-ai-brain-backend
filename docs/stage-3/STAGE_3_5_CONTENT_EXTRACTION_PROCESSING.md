@@ -142,7 +142,8 @@ element exists, the body is used (`main_content_fallback`). If the main element 
   3. `<meta charset>` in the first 4 KiB;
   4. otherwise UTF-8.
 
-  Unknown charsets and UTF-7 fall back to UTF-8 with `unknown_charset`. Undecodable bytes
+  Unknown charsets, UTF-7 and Python codecs that are not text encodings (`base64`, `hex`,
+  `zlib`, `rot13` …) fall back to UTF-8 with `unknown_charset`. Undecodable bytes
   become U+FFFD with `invalid_encoding`, never a silent guess.
 - Entities and character references are decoded exactly once, by the parser.
 
@@ -318,6 +319,9 @@ Reprocessing:
   `{"extraction_id", "reused": true}`; nothing new is stored and an `extraction.reused` audit
   row is written. Partial unique indexes `uq_knowledge_extractions_{version,page}_result`
   enforce this even under races; the loser reuses the winner.
+- A result is reused only while its three stored objects exist with their recorded sizes.
+  Otherwise the job fails permanently with `stored_result_missing` instead of handing out a
+  result that cannot be read (recovery: a new extractor or normaliser version, see limitations).
 - **A new extractor or normaliser version**, or changed page content, adds a new row. Older rows
   and their stored objects stay untouched (history is never overwritten). The latest result is
   the newest row for the version or page.
@@ -349,7 +353,12 @@ once. There is no Redis and no Celery.
   inserts the result, completes the job and audits, all atomically.
 - If the operator cancelled the job or another worker took over, the heartbeat raises
   `LeaseLost`: the sandbox task is cancelled (the child is killed) and nothing is committed.
-- Stored objects written before a failed commit are deleted again.
+- Stored objects written before a failed commit are deleted again, but only after the row is
+  confirmed absent: an error can arrive after PostgreSQL committed (lost COMMIT acknowledgement,
+  cancellation). If the outcome cannot be checked, the objects are kept (a harmless orphan).
+- Operator actions (`start`, `cancel`, `retry`) re-read the job under its row lock
+  (`populate_existing`), so a transition is checked against the current status, never a copy
+  read earlier in the same request (e.g. cancelling a job that has just succeeded is refused).
 
 **Sandbox.**
 - The command is `python -E -s -m app.modules.extraction.sandbox request.json`.
@@ -511,8 +520,17 @@ New dependencies in `requirements.txt`:
    `EXTRACTION_MAX_TEXT_CHARS`, and so is the in-memory JSON result from the child.
 9. **Single storage provider:** objects written before a crash, between storage and commit, can
    remain unreferenced. The same applies to Stage 3.3 uploads; a cleanup job is future work.
+   Objects are also kept, deliberately, when a failed commit's outcome cannot be confirmed.
 10. **No batch request endpoint.** The specification marked it optional; extractions are
     requested one input at a time.
+11. **A damaged stored result blocks reuse of that input.** If a result's stored objects are
+    lost or altered, later jobs for the same input fail with `stored_result_missing` (the
+    append-only history and the reuse index keep one usable row per input and version set).
+    Recovery needs a new extractor or normaliser version, or an operator restoring the objects.
+12. **The sandbox is not an OS-level isolation boundary.** The child runs as the same OS user
+    and could read files that user can read (e.g. `.env`) if a parser were exploited. "No
+    network" is enforced inside Python only. Production should run the worker under a separate
+    user or container without `.env` mounted and with outbound traffic blocked.
 11. **The Stage 3.3 `scan_status` stays `not_scanned`.** No malware scanner exists yet.
 12. **Priority:** a lower `priority` value is claimed first. There is no fairness between
     sources.
@@ -523,9 +541,9 @@ See the final Stage 3.5 report for the exact commands and counts. Summary:
 
 | Area | File | Tests |
 |---|---|---|
-| Extractors (TXT/HTML/PDF/DOCX, malicious inputs) | `tests/unit/test_extraction_extractors.py` | 70 |
+| Extractors (TXT/HTML/PDF/DOCX, malicious inputs) | `tests/unit/test_extraction_extractors.py` | 77 |
 | Normalisation and quality | `tests/unit/test_extraction_normalize_quality.py` | 16 |
 | Sandbox / runner (timeout, crash, output size, env, network, rlimits) | `tests/unit/test_extraction_sandbox.py` | 16 (1 POSIX-only skip on Windows) |
-| Worker + service (eligibility, reuse, history, tampering, retries, leases, pages, constraints) | `tests/integration/test_extraction_worker.py` | 40 |
+| Worker + service (eligibility, reuse, history, tampering, retries, leases, pages, constraints) | `tests/integration/test_extraction_worker.py` | 45 |
 | HTTP API (flow, verified download, RBAC, conflicts, strict bodies) | `tests/integration/test_knowledge_extraction_api.py` | 8 |
 | Migration 0006 up/down, pending guard | `tests/integration/test_knowledge_migrations.py` | +2 |

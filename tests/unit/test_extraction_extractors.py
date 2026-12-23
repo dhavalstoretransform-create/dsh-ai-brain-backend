@@ -293,6 +293,19 @@ def test_html_unknown_and_utf7_charsets_fall_back_to_utf8() -> None:
     assert charset == "utf-8" and "unknown_charset" in warnings
 
 
+@pytest.mark.parametrize("charset", ["rot13", "base64", "hex", "zlib", "bz2", "uu", "quopri"])
+def test_html_non_text_codecs_are_treated_as_unknown(tmp_path: Path, charset: str) -> None:
+    """Regression: Python codecs that are not text encodings used to crash decoding (the job
+    was then retried as an extractor crash). They now fall back to UTF-8 with a warning."""
+    page = f'<html><head><meta charset="{charset}"></head><body><p>Hello world</p></body></html>'.encode()
+    text, used, warnings = decode_html(page, None)
+    assert used == "utf-8" and "unknown_charset" in warnings and "Hello world" in text
+    _, used, warnings = decode_html(b"<p>hi</p>", f"text/html; charset={charset}")
+    assert used == "utf-8" and warnings == ["unknown_charset"]
+    result = run(tmp_path, page, InputFormat.HTML, content_type="text/html")  # meta charset applies
+    assert result.status is ExtractionStatus.SUCCEEDED and "unknown_charset" in result.warnings
+
+
 def test_html_empty_page_is_empty(tmp_path: Path) -> None:
     result = run(
         tmp_path, b"<html><body><script>x()</script></body></html>", InputFormat.HTML, content_type=HTML
