@@ -88,3 +88,4 @@ All settings are environment variables. See [.env.example](.env.example); valida
 * Stage 3.4 website crawling: [website source crawling foundation](docs/stage-3/STAGE_3_4_WEBSITE_CRAWLING_FOUNDATION.md) (worker: `python -m app.workers.crawler`)
 * Stage 3.5 content extraction: [website and document content extraction](docs/stage-3/STAGE_3_5_CONTENT_EXTRACTION_PROCESSING.md) (worker: `python -m app.workers.extractor`)
 * Stage 3.6 chunking and embeddings: [intelligent chunking and embedding generation](docs/stage-3/STAGE_3_6_CHUNKING_EMBEDDINGS.md) (workers: `python -m app.workers.chunker`, `python -m app.workers.embedder`)
+* Stage 3.7 vector indexing: [Qdrant vector indexing and knowledge synchronisation](docs/stage-3/STAGE_3_7_QDRANT_VECTOR_INDEXING.md) (worker: `python -m app.workers.indexer`)

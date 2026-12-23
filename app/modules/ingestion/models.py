@@ -76,7 +76,10 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint(sql_in("job_type", JobType), name="job_type_valid"),
         CheckConstraint(sql_in("status", JobStatus), name="status_valid"),
-        CheckConstraint("num_nonnulls(source_id, document_id, version_id) >= 1", name="has_target"),
+        # Stage 3.7: a reconciliation job targets a vector collection instead of a version.
+        CheckConstraint(
+            "num_nonnulls(source_id, document_id, version_id, collection_id) >= 1", name="has_target"
+        ),
         CheckConstraint("version_id IS NULL OR document_id IS NOT NULL", name="version_needs_document"),
         CheckConstraint("progress_percent BETWEEN 0 AND 100", name="progress_range"),
         CheckConstraint("retry_count >= 0 AND max_retries >= 0", name="retries_non_negative"),
@@ -131,6 +134,35 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 "AND version_id IS NOT NULL"
             ),
         ),
+        # Stage 3.7: one active indexing job and one active cleanup job per version, and one
+        # active reconciliation job per collection.
+        Index(
+            "uq_ingestion_jobs_active_indexing_version",
+            "version_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'indexing' AND status IN ('pending', 'queued', 'running') "
+                "AND version_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_ingestion_jobs_active_deletion_version",
+            "version_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'deletion' AND status IN ('pending', 'queued', 'running') "
+                "AND version_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_ingestion_jobs_active_reindex_collection",
+            "collection_id",
+            unique=True,
+            postgresql_where=text(
+                "job_type = 'reindex' AND status IN ('pending', 'queued', 'running') "
+                "AND collection_id IS NOT NULL"
+            ),
+        ),
         Index(
             "uq_ingestion_jobs_active_extraction_page",
             "page_id",
@@ -155,6 +187,9 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     version_id: Mapped[uuid.UUID | None] = mapped_column()
     page_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("website_crawl_pages.id", ondelete="RESTRICT")
+    )
+    collection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("knowledge_vector_collections.id", ondelete="RESTRICT")
     )
     priority: Mapped[int] = mapped_column(SmallInteger, default=100, server_default="100")
     progress_percent: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")

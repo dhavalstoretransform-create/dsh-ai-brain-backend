@@ -24,7 +24,11 @@ PASSWORD = "correct-horse-battery-staple"
 async def reset_database(session: AsyncSession) -> None:
     """Remove all users/sessions/audit rows and restore the seeded role permissions."""
     await session.execute(
-        text("TRUNCATE users, refresh_tokens, login_attempts, audit_logs, user_roles CASCADE")
+        # knowledge_vector_collections has no foreign key to users, so CASCADE does not reach it.
+        text(
+            "TRUNCATE users, refresh_tokens, login_attempts, audit_logs, user_roles, "
+            "knowledge_vector_collections CASCADE"
+        )
     )
     await session.execute(text("DELETE FROM role_permissions"))
     for role, (_, permissions) in INITIAL_ROLES.items():

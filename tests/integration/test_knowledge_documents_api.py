@@ -822,7 +822,9 @@ def test_review_workflow_reuses_stage_3_1_approvals(setup: dict[str, Any], dapi:
     # Approved is not active: nothing becomes retrievable without ingestion and activation.
     document = dapi.get(f"{DOCS}/{doc_id}", admin).json()
     assert document["status"] == "registered" and document["current_version_id"] is None
-    assert dapi.send("POST", f"{base}/activate", owner).status_code in {404, 405}
+    # Stage 3.7 activation refuses a version that is not indexed and verified in Qdrant.
+    assert dapi.send("POST", f"{base}/activate", owner).status_code == 409
+    assert dapi.get(f"{DOCS}/{doc_id}", admin).json()["current_version_id"] is None
 
 
 def test_rejection_requires_reason_and_is_final(setup: dict[str, Any], dapi: ApiHelper) -> None:

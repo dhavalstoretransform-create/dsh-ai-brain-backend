@@ -18,7 +18,9 @@ Resolution for one agent and one document (first match wins):
 
 ``metadata`` lets an agent know a document exists (title, URL, references); ``retrieve`` and
 ``full`` allow chunk text. Chunks also need ``indexing_status = 'indexed'`` and must belong to
-the document's current version, so chunks of superseded versions are never returned.
+the document's current version, so chunks of superseded versions are never returned. Since
+Stage 3.7 they must also belong to that version's *current* chunking run: points of an older
+run stay in Qdrant until cleanup, and this check keeps them out of every result.
 """
 
 import uuid
@@ -30,6 +32,7 @@ from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.modules.chunking.models import KnowledgeChunkingRun, RunStatus
 from app.modules.knowledge.constants import (
     SENSITIVITY_RANK,
     AccessLevel,
@@ -197,6 +200,13 @@ def retrievable_chunks(agent_id: uuid.UUID, *, now: datetime | None = None) -> S
             ),
         )
         .join(KnowledgeDocumentVersion, KnowledgeDocumentVersion.id == KnowledgeChunk.version_id)
+        .join(
+            KnowledgeChunkingRun,
+            and_(
+                KnowledgeChunkingRun.id == KnowledgeChunk.chunking_run_id,
+                KnowledgeChunkingRun.status == RunStatus.CURRENT.value,
+            ),
+        )
         .join(KnowledgeSource, KnowledgeSource.id == KnowledgeDocument.source_id)
         .join(KnowledgeAgent, KnowledgeAgent.id == agent_id)
         .outerjoin(

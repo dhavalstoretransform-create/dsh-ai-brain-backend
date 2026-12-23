@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.client import ClientInfo
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError
 from app.modules.authentication.principal import AuthenticatedUser
 from app.modules.chunking.config import ChunkingConfig
 from app.modules.chunking.models import KnowledgeChunkingRun
@@ -116,9 +116,12 @@ async def request_chunking(
     start: bool = True,
     priority: int = 100,
     embed: bool = False,
+    index: bool = False,
     client: ClientInfo | None = None,
 ) -> IngestionJob:
     control.require_manage(actor)
+    if index and not embed:
+        raise InvalidInputError("index", "Indexing follows embedding: set embed as well.")
     source, document, version = await load_version(session, document_id, version_id, lock=True)
     check_version_eligible(source, document, version)
     extraction = await latest_extraction(session, version_id)
@@ -136,6 +139,7 @@ async def request_chunking(
             "config": config.snapshot(),
             "config_hash": config.config_hash,
             "embed": embed,
+            "index": index,
         },
         initial_status=JobStatus.QUEUED if start else JobStatus.PENDING,
     )

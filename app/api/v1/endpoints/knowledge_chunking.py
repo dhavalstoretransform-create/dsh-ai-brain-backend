@@ -69,6 +69,7 @@ async def request_chunking(
         start=body.start,
         priority=body.priority,
         embed=body.embed,
+        index=body.index,
         client=client,
     )
     return chunking.to_job_response(job)
@@ -175,6 +176,7 @@ async def request_embedding(
         actor,
         run_id,
         provider_configured=bool((settings.EMBEDDING_PROVIDER or "").strip()),
+        index=body.index,
         start=body.start,
         priority=body.priority,
         client=client,

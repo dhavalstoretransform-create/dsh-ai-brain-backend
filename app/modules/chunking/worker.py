@@ -378,7 +378,11 @@ class ChunkingWorker(LeasedJobWorker):
             document_id=run.document_id,
             version_id=run.version_id,
             priority=job.priority,
-            parameters={"chunking_run_id": str(run.id), "requested_by_job": str(job.id)},
+            parameters={
+                "chunking_run_id": str(run.id),
+                "requested_by_job": str(job.id),
+                "index": bool(parameters.get("index")),
+            },
             initial_status=JobStatus.QUEUED,
             requested_by_id=job.requested_by_id,
         )

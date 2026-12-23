@@ -20,6 +20,7 @@ class ChunkingJobCreate(BaseModel):
     start: bool = True  # queue right away; False leaves the job 'pending' until started
     priority: int = Field(default=100, ge=0, le=1000)
     embed: bool = False  # queue an embedding job when chunking succeeds
+    index: bool = False  # Stage 3.7: with embed, queue Qdrant indexing when embedding succeeds
 
 
 class EmbeddingJobCreate(BaseModel):
@@ -27,6 +28,7 @@ class EmbeddingJobCreate(BaseModel):
 
     start: bool = True
     priority: int = Field(default=100, ge=0, le=1000)
+    index: bool = False  # Stage 3.7: queue Qdrant indexing when embedding succeeds
 
 
 class ProcessingJobResponse(BaseModel):
@@ -36,6 +38,7 @@ class ProcessingJobResponse(BaseModel):
     source_id: uuid.UUID | None
     document_id: uuid.UUID | None
     version_id: uuid.UUID | None
+    collection_id: uuid.UUID | None = None  # Stage 3.7 reconciliation jobs
     priority: int
     progress_percent: int
     retry_count: int

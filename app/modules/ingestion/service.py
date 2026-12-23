@@ -100,6 +100,7 @@ async def create_job(
     document_id: uuid.UUID | None = None,
     version_id: uuid.UUID | None = None,
     page_id: uuid.UUID | None = None,
+    collection_id: uuid.UUID | None = None,
     priority: int = 100,
     max_retries: int = 3,
     parameters: dict[str, Any] | None = None,
@@ -110,8 +111,8 @@ async def create_job(
     embedding job after chunking); it is then attributed to ``requested_by_id``."""
     if actor is not None and not actor.has_permission(Permissions.KNOWLEDGE_MANAGE):
         raise PermissionDeniedError()
-    if source_id is None and document_id is None and version_id is None:
-        raise InvalidInputError("target", "A job needs a source, document or version.")
+    if source_id is None and document_id is None and version_id is None and collection_id is None:
+        raise InvalidInputError("target", "A job needs a source, document, version or collection.")
     if page_id is not None and source_id is None:
         raise InvalidInputError("target", "A page job needs its source.")
     if initial_status not in (JobStatus.PENDING, JobStatus.QUEUED):
@@ -129,6 +130,7 @@ async def create_job(
         document_id=document_id,
         version_id=version_id,
         page_id=page_id,
+        collection_id=collection_id,
         status=initial_status.value,
         priority=priority,
         max_retries=max_retries,

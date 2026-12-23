@@ -12,16 +12,14 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from qdrant_client import AsyncQdrantClient
 
-from app.core.config import Settings
+from app.core.config import LOOPBACK_HOSTS, Settings
 from app.core.exceptions import ServiceUnavailableError
-
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class QdrantConnection:
     def __init__(self, settings: Settings) -> None:
         api_key = settings.QDRANT_API_KEY.get_secret_value() if settings.QDRANT_API_KEY else None
-        is_local = urlsplit(settings.QDRANT_URL).hostname in _LOCAL_HOSTS
+        is_local = urlsplit(settings.QDRANT_URL).hostname in LOOPBACK_HOSTS
         with warnings.catch_warnings():
             if is_local:
                 # Plain HTTP with an API key is expected for the localhost-only dev container.

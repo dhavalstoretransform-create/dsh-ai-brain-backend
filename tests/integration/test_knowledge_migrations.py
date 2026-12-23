@@ -1,4 +1,5 @@
-"""KMS migrations 0003/0004 (plus 0005 crawl tables, 0006 content extraction): upgrade,
+"""KMS migrations 0003/0004 (plus 0005 crawl tables, 0006 content extraction, 0007 chunking and
+embeddings, 0008 Qdrant indexing): upgrade,
 downgrade, seed idempotence, Stage 2 compatibility.
 
 Runs only against the local *_test database (guarded in tests/conftest.py). Downgrades here
@@ -40,7 +41,7 @@ CRAWL_TABLES = {
 }
 EXTRACTION_TABLES = {"knowledge_extractions"}
 LATER_TABLES = CRAWL_TABLES | EXTRACTION_TABLES
-HEAD = "0007_chunking_embeddings"
+HEAD = "0008_qdrant_indexing"
 CRAWL = "0005_website_crawling"
 SEED = "0004_kms_seed"
 
@@ -350,5 +351,67 @@ def test_0007_upgrade_refuses_while_stage_3_1_chunks_exist(clean_head: Settings)
         assert _revision(s) == EXTRACTION  # the legacy chunk was not touched
         assert _query(s, "SELECT content FROM knowledge_chunks") == [("legacy",)]
     finally:
-        _query(s, f"TRUNCATE {', '.join(sorted(KMS_TABLE_SET - CHUNKING_TABLES))} CASCADE")  # 0006 tables
+        _query(
+            s, f"TRUNCATE {', '.join(sorted(KMS_TABLE_SET - CHUNKING_TABLES - INDEXING_TABLES))} CASCADE"
+        )  # 0006 tables
         command.upgrade(_config(), "head")
+
+
+# --- 0008 Qdrant indexing ------------------------------------------------------------------------
+
+CHUNKING = "0007_chunking_embeddings"
+INDEXING_TABLES = {"knowledge_vector_collections", "knowledge_indexing_runs"}
+_HAS_TARGET = (
+    "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_ingestion_jobs_has_target'"
+)
+_JOB_INDEXES = (
+    "SELECT indexname FROM pg_indexes WHERE tablename = 'ingestion_jobs' AND indexname IN "
+    "('uq_ingestion_jobs_active_indexing_version', 'uq_ingestion_jobs_active_deletion_version', "
+    "'uq_ingestion_jobs_active_reindex_collection') ORDER BY 1"
+)
+_COLLECTION = (
+    "INSERT INTO knowledge_vector_collections (id, name, space_key, provider, model, dimensions, distance, "
+    "normalization, input_version, config_version, status) VALUES (gen_random_uuid(), 'test_c_16_abc', "
+    "'fake:m:16:in1', 'fake', 'm', 16, 'cosine', 'l2', '1', 1, 'active')"
+)
+
+
+def test_0008_adds_indexing_schema_and_downgrade_restores_stage_3_6(clean_head: Settings) -> None:
+    s = clean_head
+    assert INDEXING_TABLES <= _tables(s)
+    assert "collection_id" in _query(s, _HAS_TARGET)[0][0]
+    assert len(_query(s, _JOB_INDEXES)) == 3
+    triggers = _query(
+        s,
+        "SELECT tgrelid::regclass::text, tgname FROM pg_trigger WHERE tgrelid::regclass::text IN "
+        "('knowledge_vector_collections', 'knowledge_indexing_runs') AND NOT tgisinternal ORDER BY 1",
+    )
+    assert triggers == [
+        ("knowledge_indexing_runs", "trg_knowledge_indexing_runs_no_delete"),
+        ("knowledge_vector_collections", "trg_knowledge_vector_collections_no_delete"),
+    ]
+
+    command.downgrade(_config(), CHUNKING)
+    try:
+        assert _revision(s) == CHUNKING
+        assert not (INDEXING_TABLES & _tables(s))
+        assert "collection_id" not in _query(s, _HAS_TARGET)[0][0]
+        assert _query(s, _JOB_INDEXES) == []
+        assert CHUNKING_TABLES <= _tables(s)  # Stage 3.6 untouched
+    finally:
+        command.upgrade(_config(), "head")
+    assert _revision(s) == HEAD and INDEXING_TABLES <= _tables(s)
+
+
+def test_0008_keeps_history_and_downgrade_refuses_while_it_exists(clean_head: Settings) -> None:
+    s = clean_head
+    _query(s, _COLLECTION)
+    try:
+        with pytest.raises(Exception, match="rows cannot be deleted"):
+            _query(s, "DELETE FROM knowledge_vector_collections")
+        with pytest.raises(RuntimeError, match="indexing history exists"):
+            command.downgrade(_config(), CHUNKING)
+        assert _revision(s) == HEAD  # nothing changed
+        assert _query(s, "SELECT count(*) FROM knowledge_vector_collections") == [(1,)]
+    finally:
+        _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")

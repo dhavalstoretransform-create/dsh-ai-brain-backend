@@ -50,6 +50,7 @@ from app.modules.embeddings.generation import (
 )
 from app.modules.embeddings.models import KnowledgeChunkEmbedding, KnowledgeEmbeddingRun
 from app.modules.extraction.service import check_version_eligible
+from app.modules.indexing.service import queue_indexing_after_embedding
 from app.modules.ingestion import service as jobs
 from app.modules.ingestion.models import IngestionJob, JobType
 from app.modules.ingestion.worker import JobFailure, LeasedJobWorker
@@ -345,7 +346,8 @@ class EmbeddingWorker(LeasedJobWorker):
             await self._recheck(session, chunking_run)
             await self._make_current(session, run)
             summary = {"embedding_run_id": str(run.id), "reused": True, "space_key": run.space_key}
-            await jobs.complete_job(session, None, job_id, result_summary=summary)
+            job = await jobs.complete_job(session, None, job_id, result_summary=summary)
+            await self._queue_indexing(session, job, run)
             record_knowledge_event(
                 session,
                 "embedding.reused",
@@ -355,6 +357,13 @@ class EmbeddingWorker(LeasedJobWorker):
                 new_values={"job_id": job_id, "embedding_run_id": run.id},
             )
         self.log_event("reused", job_id=str(job_id), embedding_run_id=str(run_id))
+
+    async def _queue_indexing(
+        self, session: AsyncSession, job: IngestionJob, run: KnowledgeEmbeddingRun
+    ) -> None:
+        """``index=true`` requests (Stage 3.7): queue a Qdrant indexing job for the run."""
+        if (job.parameters or {}).get("index"):
+            await queue_indexing_after_embedding(session, job, run)
 
     async def _store(
         self,
@@ -440,7 +449,8 @@ class EmbeddingWorker(LeasedJobWorker):
                 await session.flush()
                 session.add_all(rows)
                 await session.flush()
-                await jobs.complete_job(session, None, job_id, result_summary=summary)
+                job = await jobs.complete_job(session, None, job_id, result_summary=summary)
+                await self._queue_indexing(session, job, run)
                 record_knowledge_event(
                     session,
                     "embedding.completed",

@@ -14,6 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _PLACEHOLDER_SECRETS = {"change-me", "changeme", "secret", "replace-me"}
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class Environment(StrEnum):
@@ -64,6 +65,11 @@ class Settings(BaseSettings):
     QDRANT_URL: str
     QDRANT_API_KEY: SecretStr | None = None
     QDRANT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)
+    # Stage 3.7: every collection name starts with this prefix (one per environment sharing a
+    # Qdrant server, e.g. dsh_dev / dsh_prod). Tests use their own test_ prefix.
+    QDRANT_COLLECTION_PREFIX: str = Field(
+        default="dsh_kms", pattern=r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$", max_length=30
+    )
 
     # --- Health checks -------------------------------------------------------
     READINESS_CHECK_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0, le=30)
@@ -156,6 +162,14 @@ class Settings(BaseSettings):
     EMBEDDING_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
     EMBEDDING_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
 
+    # --- Stage 3.7: Qdrant indexing worker (python -m app.workers.indexer) ---
+    INDEXING_BATCH_SIZE: int = Field(default=128, ge=1, le=1000)  # points per upsert request
+    INDEXING_QDRANT_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=600)  # per write/read request
+    INDEXING_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10)  # per batch, for transient errors
+    INDEXING_MAX_POINTS_PER_JOB: int = Field(default=200_000, ge=1, le=10_000_000)
+    INDEXING_LEASE_SECONDS: int = Field(default=300, ge=30, le=7200)
+    INDEXING_POLL_SECONDS: float = Field(default=5.0, ge=0.5, le=300)
+
     # --- Security ------------------------------------------------------------
     SECRET_KEY: SecretStr
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
@@ -215,6 +229,22 @@ class Settings(BaseSettings):
             raise ValueError("QDRANT_URL must start with http:// or https://")
         return value.rstrip("/")
 
+    def _check_qdrant_endpoint(self) -> None:
+        """Only trusted Qdrant endpoints: plain HTTP is accepted for this machine (loopback) and,
+        outside production, for a single-label private service name (e.g. ``qdrant`` on a Docker
+        network). Anything else must use TLS (https) and an API key."""
+        parts = urlsplit(self.QDRANT_URL)
+        host = (parts.hostname or "").lower()
+        if not host:
+            raise ValueError("QDRANT_URL has no host")
+        loopback = host in LOOPBACK_HOSTS
+        private_name = "." not in host and ":" not in host
+        if parts.scheme == "http" and not loopback:
+            if not private_name or self.APP_ENV is Environment.PRODUCTION:
+                raise ValueError("QDRANT_URL must use https unless Qdrant runs on this machine")
+        if not loopback and self.QDRANT_API_KEY is None:
+            raise ValueError("QDRANT_API_KEY is required for a Qdrant server that is not on this machine")
+
     @field_validator("QDRANT_API_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY", mode="before")
     @classmethod
     def _empty_secret_is_none(cls, value: object) -> object:
@@ -252,6 +282,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_production_safety(self) -> Self:
+        self._check_qdrant_endpoint()
         if self.SESSION_MAX_LIFETIME_DAYS < self.REFRESH_TOKEN_EXPIRE_DAYS:
             raise ValueError("SESSION_MAX_LIFETIME_DAYS must be at least REFRESH_TOKEN_EXPIRE_DAYS")
         if self.APP_ENV in {Environment.STAGING, Environment.PRODUCTION} and not self.COOKIE_SECURE:
@@ -263,6 +294,8 @@ class Settings(BaseSettings):
                 raise ValueError("Wildcard CORS origins are not allowed in production")
             if self.QDRANT_API_KEY is None:
                 raise ValueError("QDRANT_API_KEY is required in production")
+            if self.QDRANT_COLLECTION_PREFIX.startswith("test"):
+                raise ValueError("QDRANT_COLLECTION_PREFIX must not start with 'test' in production")
             if self.EMBEDDING_PROVIDER == "fake":
                 raise ValueError("The fake embedding provider is not allowed in production")
             if self.EMBEDDING_PROVIDER == "huggingface_local" and not self.EMBEDDING_MODEL_REVISION:

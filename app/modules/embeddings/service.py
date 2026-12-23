@@ -46,6 +46,7 @@ async def request_embedding(
     provider_configured: bool,
     start: bool = True,
     priority: int = 100,
+    index: bool = False,
     client: ClientInfo | None = None,
 ) -> IngestionJob:
     control.require_manage(actor)
@@ -69,7 +70,7 @@ async def request_embedding(
         document_id=run.document_id,
         version_id=run.version_id,
         priority=priority,
-        parameters={"chunking_run_id": str(run.id)},
+        parameters={"chunking_run_id": str(run.id), "index": index},
         initial_status=JobStatus.QUEUED if start else JobStatus.PENDING,
     )
     control.audit_job(session, "embedding_job.created", job, actor, client)
