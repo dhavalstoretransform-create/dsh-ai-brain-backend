@@ -1,1 +1,1 @@
-"""Vector store contract (base.VectorStore). Implemented by integrations.qdrant; used by rag."""
+"""Vector store contract (base.VectorIndex). Implemented by integrations.qdrant."""

@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.embeddings.models import KnowledgeEmbeddingRun
+from app.modules.embeddings.vectors import NORMALIZATION, space_key_for
 from app.modules.indexing.models import CollectionStatus, KnowledgeVectorCollection
 from app.modules.indexing.points import KEYWORD_INDEXES, PAYLOAD_VERSION
 from app.modules.vector_store.base import CollectionInfo, CollectionSpec, VectorIndex
@@ -164,6 +165,40 @@ async def get_or_register(
     if row.status != CollectionStatus.ACTIVE:
         raise CollectionIncompatible("collection_retired", "The collection for this space is retired.")
     return row
+
+
+async def serving_collection(
+    session: AsyncSession,
+    *,
+    provider: str,
+    model: str,
+    revision: str | None,
+    dimensions: int,
+    input_version: str,
+) -> KnowledgeVectorCollection | None:
+    """The registered, active collection of the given embedding space, or ``None`` (Stage 3.8.4).
+
+    Retrieval searches only this collection: the name comes from PostgreSQL, never from a client.
+    The row must describe the space exactly (as ``check_run_matches`` does for indexing), use cosine
+    distance and L2-normalised vectors; anything else is treated as no collection (fail closed).
+    """
+    key = space_key_for(provider, model, revision, dimensions, input_version)
+    row = await session.scalar(
+        select(KnowledgeVectorCollection).where(KnowledgeVectorCollection.space_key == key)
+    )
+    if row is None or row.status != CollectionStatus.ACTIVE:
+        return None
+    expected = (provider, model, revision, dimensions, DISTANCE, NORMALIZATION, input_version)
+    actual = (
+        row.provider,
+        row.model,
+        row.model_revision,
+        row.dimensions,
+        row.distance,
+        row.normalization,
+        row.input_version,
+    )
+    return row if actual == expected else None
 
 
 @dataclass(frozen=True, slots=True)

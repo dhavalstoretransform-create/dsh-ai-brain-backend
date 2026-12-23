@@ -72,3 +72,17 @@ def unpack(data: bytes, dimensions: int) -> list[float]:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def space_key_for(
+    provider: str, model: str, revision: str | None, dimensions: int, input_version: str
+) -> str:
+    """``provider:model[:revision]:dimensions:in<version>``. The revision (first 12 characters
+    of the commit hash, when the provider knows it) keeps vectors of different weights apart.
+
+    Pure, so the API (Stage 3.8.4) derives the same key as the embedding worker without loading
+    a provider."""
+    rev = f":{revision[:12]}" if revision else ""
+    raw = f"{provider}:{model}{rev}:{dimensions}:in{input_version}".lower()
+    safe = "".join(ch if ch.isalnum() or ch in "._:/-" else "-" for ch in raw)
+    return safe[:200]

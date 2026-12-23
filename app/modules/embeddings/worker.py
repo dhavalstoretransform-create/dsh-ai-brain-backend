@@ -93,12 +93,8 @@ class _Item:
 
 
 def space_key(info: EmbeddingModelInfo, input_version: str) -> str:
-    """``provider:model[:revision]:dimensions:in<version>``. The revision (first 12 characters
-    of the commit hash, when the provider knows it) keeps vectors of different weights apart."""
-    revision = f":{info.revision[:12]}" if info.revision else ""
-    raw = f"{info.provider}:{info.model}{revision}:{info.dimensions}:in{input_version}".lower()
-    safe = "".join(ch if ch.isalnum() or ch in "._:/-" else "-" for ch in raw)
-    return safe[:200]
+    """The embedding space of ``info`` (``vectors.space_key_for``)."""
+    return vec.space_key_for(info.provider, info.model, info.revision, info.dimensions, input_version)
 
 
 class EmbeddingWorker(LeasedJobWorker):

@@ -356,6 +356,7 @@ async def add_chunks(
     *,
     indexed: bool = True,
     run: KnowledgeChunkingRun | None = None,
+    collection: KnowledgeVectorCollection | None = None,
 ) -> list[KnowledgeChunk]:
     if run is None:
         run = await make_chunking_run(session, version, count)
@@ -379,7 +380,7 @@ async def add_chunks(
     session.add_all(chunks)
     await session.flush()
     if indexed:
-        await mark_verified(session, run, chunks)
+        await mark_verified(session, run, chunks, collection=collection)
     return chunks
 
 
@@ -389,12 +390,13 @@ async def active_version(
     document_id: uuid.UUID,
     content: str = "v1",
     chunks: int = 2,
+    collection: KnowledgeVectorCollection | None = None,
 ) -> tuple[KnowledgeDocumentVersion, list[KnowledgeChunk]]:
     """Run a version through the whole lifecycle: approved -> ingested -> indexed -> active."""
     version = await approved_version(session, actor, document_id, content)
     for status in (VersionStatus.INGESTION_PENDING, VersionStatus.PROCESSING):
         await service.set_pipeline_status(session, None, version.id, status)
-    created = await add_chunks(session, version, chunks)
+    created = await add_chunks(session, version, chunks, collection=collection)
     await service.set_pipeline_status(session, None, version.id, VersionStatus.INDEXED)
     await service.activate_version(session, actor, version.id)
     return version, created

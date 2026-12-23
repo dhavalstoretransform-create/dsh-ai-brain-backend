@@ -2,8 +2,8 @@
 
 One ``QdrantConnection`` per process, created in the FastAPI lifespan and stored on
 ``app.state.qdrant``. Construction does not contact the server; ``ping`` does.
-Business code will reach Qdrant only through the ``VectorStore`` adapter built on
-top of this (RAG stage), never by importing qdrant-client itself.
+Business code reaches Qdrant only through ``QdrantVectorIndex`` (``app.integrations.qdrant.index``)
+built on top of this, never by importing qdrant-client itself.
 """
 
 import warnings

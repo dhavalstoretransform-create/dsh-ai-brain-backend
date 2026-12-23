@@ -1,13 +1,13 @@
 """Vector store contracts. Business code depends on these, never on qdrant-client.
 
-``integrations/qdrant`` implements them. Two protocols:
+``integrations/qdrant`` implements them. ``VectorIndex`` covers collection management, point
+writes, reads and deletion for the indexing pipeline and reconciliation (Stage 3.7), and
+similarity search for retrieval (Stage 3.8.4). It knows nothing about documents or permissions.
 
-* ``VectorIndex`` (Stage 3.7): collection management, point writes, reads and deletion for the
-  indexing pipeline and reconciliation. It knows nothing about documents or permissions.
-* ``VectorStore`` (Stage 3.8, not implemented yet): search. Every search takes an explicit set
-  of allowed collections, and every hit must still be re-authorised against PostgreSQL
-  (``app.modules.knowledge.access.authorize_chunk_ids``): payload filters only narrow a search,
-  they are never a security boundary.
+Search takes one collection name, which the caller resolves from PostgreSQL
+(``knowledge_vector_collections``), never from a client. Every hit must still be re-authorised
+against PostgreSQL (``app.modules.knowledge.access.authorize_chunk_ids``): payload filters only
+narrow a search, they are never a security boundary.
 """
 
 from collections.abc import Mapping, Sequence
@@ -97,13 +97,17 @@ class VectorIndex(Protocol):
 
     async def count(self, name: str) -> int: ...
 
-
-class VectorStore(Protocol):
     async def search(
         self,
+        name: str,
+        vector: Sequence[float],
         *,
-        allowed_collections: frozenset[str],
-        query_vector: list[float],
         limit: int,
-        filters: dict[str, Any] | None = None,
-    ) -> list[SearchHit]: ...
+        any_of: Mapping[str, Sequence[str]] | None = None,
+    ) -> list[SearchHit]:
+        """The ``limit`` nearest points, best first, with payloads and without vectors.
+
+        ``any_of`` (optional) narrows the search to points whose payload field matches one of the
+        listed keyword values for at least one field. It is an optimisation only: every hit must
+        still be authorised against PostgreSQL."""
+        ...

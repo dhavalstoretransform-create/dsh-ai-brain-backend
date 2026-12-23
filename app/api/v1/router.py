@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     knowledge_documents,
     knowledge_extraction,
     knowledge_indexing,
+    knowledge_retrieval,
     knowledge_sources,
     users,
 )
@@ -25,3 +26,4 @@ api_router.include_router(knowledge_extraction.router)
 api_router.include_router(knowledge_chunking.router)
 api_router.include_router(knowledge_indexing.router)
 api_router.include_router(knowledge_agents.router)
+api_router.include_router(knowledge_retrieval.router)

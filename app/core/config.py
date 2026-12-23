@@ -186,6 +186,20 @@ class Settings(BaseSettings):
     # (python -m scripts.purge_retrieval_events). The database refuses anything under 30 days.
     RETRIEVAL_AUDIT_RETENTION_DAYS: int = Field(default=90, ge=30, le=3650)
 
+    # --- Stage 3.8.4: retrieval search (POST /knowledge/agents/{key}/retrieval/search) ---
+    # Results per request (the caller's "limit"): default and maximum. The maximum is at most 20,
+    # the number of chunk ids one audit row can record, so every returned chunk is audited.
+    RETRIEVAL_DEFAULT_LIMIT: int = Field(default=5, ge=1, le=20)
+    RETRIEVAL_MAX_LIMIT: int = Field(default=10, ge=1, le=20)
+    # Bounded over-fetching: Qdrant is asked once for limit x multiplier candidates (at most
+    # RETRIEVAL_MAX_CANDIDATES), because PostgreSQL may reject some of them. Never more than once.
+    RETRIEVAL_CANDIDATE_MULTIPLIER: int = Field(default=4, ge=1, le=20)
+    RETRIEVAL_MAX_CANDIDATES: int = Field(default=80, ge=1, le=500)
+    RETRIEVAL_QDRANT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)  # one search request
+    # The search is narrowed to the sources and documents the agent has live content rules for,
+    # unless there are more ids than this (0: never narrow). Narrowing is not authorisation.
+    RETRIEVAL_FILTER_MAX_IDS: int = Field(default=1000, ge=0, le=10_000)
+
     # --- Stage 3.8.3: query embedding service (python -m app.workers.query_embedder) ---
     # A separate process loads the embedding model (EMBEDDING_*) once and embeds retrieval
     # queries; the API calls it over loopback HTTP and never loads a model. Both sides read these.
@@ -407,6 +421,10 @@ class Settings(BaseSettings):
             raise ValueError("CHUNK_OVERLAP_TOKENS exceeds CHUNK_MAX_OVERLAP_RATIO of CHUNK_MAX_TOKENS")
         if self.CHUNK_PARENT_MAX_TOKENS and self.CHUNK_PARENT_MAX_TOKENS <= self.CHUNK_MAX_TOKENS:
             raise ValueError("CHUNK_PARENT_MAX_TOKENS must be 0 or larger than CHUNK_MAX_TOKENS")
+        if self.RETRIEVAL_DEFAULT_LIMIT > self.RETRIEVAL_MAX_LIMIT:
+            raise ValueError("RETRIEVAL_DEFAULT_LIMIT must not exceed RETRIEVAL_MAX_LIMIT")
+        if self.RETRIEVAL_MAX_CANDIDATES < self.RETRIEVAL_MAX_LIMIT:
+            raise ValueError("RETRIEVAL_MAX_CANDIDATES must be at least RETRIEVAL_MAX_LIMIT")
         return self
 
     @property

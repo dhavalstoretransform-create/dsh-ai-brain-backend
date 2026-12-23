@@ -19,7 +19,7 @@ sees it. Error messages never contain the API key, vectors or payload values.
 """
 
 import asyncio
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from typing import Any, TypeVar
 
 import httpx
@@ -30,6 +30,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from app.modules.vector_store.base import (
     CollectionInfo,
     CollectionSpec,
+    SearchHit,
     StoredPoint,
     VectorRecord,
     VectorStoreError,
@@ -188,3 +189,32 @@ class QdrantVectorIndex:
     async def count(self, name: str) -> int:
         result = await self._call(self._client.count(name, exact=True, timeout=self._timeout))
         return int(result.count)
+
+    async def search(
+        self,
+        name: str,
+        vector: Sequence[float],
+        *,
+        limit: int,
+        any_of: Mapping[str, Sequence[str]] | None = None,
+    ) -> list[SearchHit]:
+        conditions = [
+            qm.FieldCondition(key=key, match=qm.MatchAny(any=list(values)))
+            for key, values in (any_of or {}).items()
+            if values
+        ]
+        result = await self._call(
+            self._client.query_points(
+                name,
+                query=list(vector),
+                limit=limit,
+                query_filter=qm.Filter(should=conditions) if conditions else None,
+                with_payload=True,
+                with_vectors=False,
+                timeout=self._timeout,
+            )
+        )
+        return [
+            SearchHit(id=_point_id(p.id), score=float(p.score), payload=dict(p.payload or {}))
+            for p in result.points
+        ]

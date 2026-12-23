@@ -58,6 +58,15 @@ It answers `GET http://127.0.0.1:8090/internal/v1/health` at once and reports re
 10 seconds later, once the model is loaded (the other routes need the bearer token). Details:
 [docs/stage-3/STAGE_3_8_3_QUERY_EMBEDDING_SERVICE.md](stage-3/STAGE_3_8_3_QUERY_EMBEDDING_SERVICE.md).
 
+## Search an agent's knowledge (Stage 3.8.4)
+
+`POST /api/v1/knowledge/agents/{agent_key}/retrieval/search` with `{"query": "...", "limit": 5}`
+needs the API, the query embedding service above, Qdrant with an indexed collection,
+`RETRIEVAL_AUDIT_HMAC_KEY` in `.env`, and an **active** agent mapped to one of the caller's roles
+with a `retrieve` or `full` access rule. All five real agents are inactive with no mappings, so
+every search answers 403 until an administrator sets one up (Stage 3.8.2 agent endpoints). Details:
+[docs/stage-3/STAGE_3_8_4_RETRIEVAL_API.md](stage-3/STAGE_3_8_4_RETRIEVAL_API.md).
+
 ## Run tests
 
 ```powershell
