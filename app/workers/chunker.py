@@ -11,6 +11,7 @@ import contextlib
 import functools
 import signal
 
+import app.database.registry  # noqa: F401
 from app.core.config import Environment, get_settings
 from app.core.logging import configure_logging
 from app.database.session import Database

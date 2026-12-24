@@ -1,6 +1,8 @@
 """Import every module's ORM models so ``Base.metadata`` is complete.
 
-Alembic imports this file. When a module gains a ``models.py``, add one import line here.
+Alembic and the worker entry points (app/workers) import this file: a worker process does not
+load the API routers, so without it foreign keys to other modules' tables cannot resolve.
+When a module gains a ``models.py``, add one import line here.
 """
 
 from app.database.base import Base
