@@ -4,23 +4,28 @@ Prepared 2026-12-24 for the owner's review. The review copy, where decisions and
 shared doc [Stage 3.8.6 owner decisions D1–D5](https://claude.ai/artifact/TLLnwUaY9y2zLX1Z7ttt3x). This file is a
 snapshot of it. Technical detail behind each decision is in `docs/STAGE_3_8_6_OWNER_APPROVAL_EXECUTION_CHECKLIST.md`.
 
+**Status (2026-12-24): all five decisions are PENDING.** No written owner decision has been received. The
+recommendations below are RECOMMENDATION ONLY: they come from the technical preparation, not from the owner, and
+are never recorded as approvals. Decisions are recorded with evidence in section 1.1 of the checklist. The
+owner-facing request with no preselected answers is `docs/STAGE_3_8_6_OWNER_DECISION_REQUEST.md`.
+
 ## Summary
 
 Five owner decisions are needed before the first retrieval benchmark can run on real content: two documents to load (D1, D2), whether to make them searchable (D3), how the test agent is set up (D4) and how an old question list may be used (D5).
 
 **Scope:** everything happens in an isolated test database on the development computer. Nothing goes to the live platform, the production database, members or staff. Nothing is loaded or approved until these decisions are recorded in writing.
 
-| Decision | Question | Recommended answer |
-| --- | --- | --- |
-| D1 | Load the Founder Voice Guide PDF? | Approve |
-| D2 | Load the Podcast Episodes Catalog PDF? | Approve, after reading the warning note |
-| D3 | Make both documents searchable in the test database? | Approve |
-| D4 | How should the test agent be created? | Option A |
-| D5 | How may the 90-question report be used? | Draft questions only |
+| Decision | Question | Status | Recommendation only (not a decision) |
+| --- | --- | --- | --- |
+| D1 | Load the Founder Voice Guide PDF? | PENDING | Approve |
+| D2 | Load the Podcast Episodes Catalog PDF? | PENDING | Approve, after reading the warning note |
+| D3 | Make both documents searchable in the test database? | PENDING | Approve |
+| D4 | How should the test agent be created? | PENDING | Option A |
+| D5 | How may the 90-question report be used? | PENDING | Draft questions only |
 
 ## D1 · Founder Voice Guide
 
-Approve loading `DSH_OWNER_VOICE_GUIDE.pdf` into the test database as the source “Founder Voice, Story & Podcast Guide”, marked **internal** (staff and approved agents only, never public).
+Should `DSH_OWNER_VOICE_GUIDE.pdf` be loaded into the test database as the source “Founder Voice, Story & Podcast Guide”, marked **internal** (staff and approved agents only, never public)?
 
 | Item | Detail |
 | --- | --- |
@@ -35,7 +40,7 @@ Not included: `DSH_OWNER_FAQS_AND_PHILOSOPHY.pdf`. It is a separate document wit
 
 ## D2 · Podcast Episodes Catalog
 
-Approve loading `DSH_OWNER_PODCAST_EPISODES_CATALOG.pdf` into the test database as the source “Podcast Episodes Catalog”, marked **internal**, after reviewing the warning below.
+Should `DSH_OWNER_PODCAST_EPISODES_CATALOG.pdf` be loaded into the test database as the source “Podcast Episodes Catalog”, marked **internal**? Please review the warning below first.
 
 | Item | Detail |
 | --- | --- |
@@ -56,9 +61,9 @@ The system keeps the warning on record and never runs PDF scripts: text is read 
 
 ## D3 · Make both documents searchable
 
-Approve switching the two sources from “pending review” to “active” in the **test database only**, so the test agent can search them. Without this step the documents are stored but never returned by a search.
+Should the sources be switched from “pending review” to “active” in the **test database only**, so the test agent can search them? Without this step the documents are stored but never returned by a search.
 
-- Applies only to the two sources approved in D1 and D2. The other eight sources stay in “pending review”.
+- Applies only to sources whose documents were approved in D1 or D2. Approving D1 or D2 does not approve D3, and approving D3 does not approve D1 or D2. The other eight sources stay in “pending review”.
 - The live platform and its sources are not affected.
 - It can be undone at any time by pausing a source, which stops it being searched immediately.
 
@@ -66,13 +71,13 @@ Approve switching the two sources from “pending review” to “active” in t
 
 ## D4 · Test agent setup
 
-Choose Option A: create a separate test-only agent, “Local Evaluation Agent”, that can search only the two approved documents. The five existing agents (Coaching, Learning, Owner, Platform, Sales) stay switched off and unchanged.
+How should the test agent be set up? Under Option A, a separate test-only agent, “Local Evaluation Agent”, would search only the approved documents. The five existing agents (Coaching, Learning, Owner, Platform, Sales) stay switched off and unchanged unless you decide otherwise in writing.
 
 The platform has no screen or command for creating a new agent, so one of these routes is needed:
 
 | Option | What happens | Existing agents | Record keeping | Effort |
 | --- | --- | --- | --- | --- |
-| **A. Separate test agent (recommended)** | Two inactive placeholder records are added directly to the test database; every permission, document rule and the final switch-on then go through the normal, recorded admin screens | Untouched | Everything is recorded except the two placeholder records | No software change |
+| A. Separate test agent (recommendation only) | Two inactive placeholder records are added directly to the test database; every permission, document rule and the final switch-on then go through the normal, recorded admin screens | Untouched | Everything is recorded except the two placeholder records | No software change |
 | B. Reuse the existing Owner agent | The Owner agent is switched on and given access in the test database | Owner agent changed | Fully recorded | No software change, but conflicts with keeping the five agents off |
 | C. Build an “add agent” feature first | New software to create agents through the admin screens | Untouched | Fully recorded | New development, testing and review |
 
@@ -86,7 +91,7 @@ The test agent would have:
 
 ## D5 · The 90-question performance report
 
-Allow the 15 Owner Agent questions in `RAG_AI_Performance_Report_90Q.pdf` to be used as **draft questions only**, which you review and approve one by one before any counts in the benchmark.
+May the 15 Owner Agent questions in `RAG_AI_Performance_Report_90Q.pdf` be used as **draft questions only**, which you review and approve one by one before any counts in the benchmark?
 
 | Item | Detail |
 | --- | --- |
@@ -115,6 +120,6 @@ Fill in one row per decision, with your name and the date. Leave a comment on an
 | D4 · Test agent setup |  |  |  |
 | D5 · 90-question report |  |  |  |
 
-**What happens next.** Work starts only on the decisions you approve, in order: load and check the documents (D1, D2), make them searchable (D3), set up the test agent (D4), then draft questions for your review (D5).
+**What happens next.** Until a decision is recorded in writing, it stays PENDING, and the work it gates does not start. Each decision unlocks only its own work; no decision implies another. Work starts only on the decisions you approve, in order: load and check the documents (D1, D2), make them searchable (D3), set up the test agent (D4), then draft questions for your review (D5).
 
 The technical operator carries out each step under their own administrator account. Every approval in the system records the operator as the person who clicked, with a note citing your decision and its date; it never records the action as yours. Anything approved can be paused or reversed in the test database.

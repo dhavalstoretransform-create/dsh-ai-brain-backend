@@ -19,16 +19,83 @@ Fixed scope:
 ## 1. Owner decision checklist (D1–D5)
 
 Each decision must be answered **in writing by the owner** before the step that depends on it.
-Write each answer into the "Decision" column, with the date. No step in section 9 runs until its decision is
-recorded.
+No step in section 9 runs until its decision is recorded with evidence in the register (1.1).
+The owner-facing request is `docs/STAGE_3_8_6_OWNER_DECISION_REQUEST.md`.
 
-| # | Decision | Options | Blocks | Decision (owner, date) |
+**Current status (2026-12-24): all five decisions are PENDING.** No written owner evidence exists. The shared doc
+"Stage 3.8.6 owner decisions D1–D5" (rev 9) has an empty decision table.
+
+| # | Decision | Options | Blocks | Status |
 |---|---|---|---|---|
-| D1 | Approve uploading `DSH_OWNER_VOICE_GUIDE.pdf` as a version of source `founder-voice-guide`, at sensitivity `internal`. | Approve / Reject | Steps E1–E7 for this file | ☐ |
-| D2 | Approve uploading `DSH_OWNER_PODCAST_EPISODES_CATALOG.pdf` as a version of source `podcast-episodes-catalog`, at sensitivity `internal`, **with the `pdf_active_content:JS` warning reviewed** (see 3.4). | Approve / Approve after the owner re-exports the PDF / Reject | Steps E1–E7 for this file | ☐ |
-| D3 | Approve the two sources moving `pending_review` → `approved` → `active` **in the benchmark database only**, so that they become retrievable. | Approve / Reject | Step E8 | ☐ |
-| D4 | Choose how the evaluation agent is set up (section 5): **A** minimal direct insert (recommended) / B reuse the seeded `owner` agent / C build a registration endpoint first. | A / B / C | Section 5 steps | ☐ |
-| D5 | Decide how the 90-question report is used (section 6): as an owner-reviewed **candidate** question pool only, or not at all. | Candidates only / Do not use | Dataset drafting | ☐ |
+| D1 | Approve uploading `DSH_OWNER_VOICE_GUIDE.pdf` as a version of source `founder-voice-guide`, at sensitivity `internal`. | Approve / Reject | Steps E1–E7 for this file | **PENDING** |
+| D2 | Approve uploading `DSH_OWNER_PODCAST_EPISODES_CATALOG.pdf` as a version of source `podcast-episodes-catalog`, at sensitivity `internal`, **with the `pdf_active_content:JS` warning reviewed** (see 3.4). The warning is never suppressed or removed. | Approve (warning reviewed) / Approve after re-export / Reject | Steps E1–E7 for this file | **PENDING** |
+| D3 | Approve the two sources moving `pending_review` → `approved` → `active` **in the benchmark database only**, so that they become retrievable. Separate from D1 and D2. | Approve / Reject | Step E8 | **PENDING** |
+| D4 | Choose how the evaluation agent is set up (section 5): A dedicated local evaluation agent (minimal direct insert) / B reuse a seeded agent / C build an agent-registration workflow first. | A / B / C | Section 5 steps | **PENDING** |
+| D5 | Decide how the 90-question report is used (section 6): as owner-reviewed **draft questions only**, or not at all. Its generic expected-answer templates are never treated as gold answers. | Draft questions only / Do not use | Dataset drafting | **PENDING** |
+
+RECOMMENDATION ONLY (not a decision): the technical preparation recommends D4 = A (section 5.2). The summary in
+`docs/STAGE_3_8_6_OWNER_DECISIONS_D1_D5.md` also lists recommendations for D1–D5. None of these is an owner
+approval, and none may be recorded as one.
+
+### 1.1 Evidence register
+
+A decision moves from PENDING only when every field below is filled from acceptable written evidence. A verifier
+then checks it against the source and sets the verification status. Fields stay empty until then.
+
+| Field | D1 | D2 | D3 | D4 | D5 |
+|---|---|---|---|---|---|
+| Decision ID | D1 | D2 | D3 | D4 | D5 |
+| Owner name | — | — | — | — | — |
+| Decision | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Decision date | — | — | — | — | — |
+| Evidence type (email / message / shared document) | — | — | — | — | — |
+| Evidence location or reference | — | — | — | — | — |
+| Exact quotation or concise factual summary | — | — | — | — | — |
+| Recorded by | — | — | — | — | — |
+| Recording date | — | — | — | — | — |
+| Verification status | Not verified: no evidence | Not verified: no evidence | Not verified: no evidence | Not verified: no evidence | Not verified: no evidence |
+
+Acceptable evidence:
+
+- an email from the owner;
+- a written message from the owner;
+- the owner's comment, or the owner's completed decision table, in the shared doc.
+
+Not acceptable:
+
+- assistant recommendations;
+- developer assumptions;
+- existing implementation choices;
+- silence or lack of objection;
+- verbal discussions without written confirmation.
+
+If evidence is missing, the decision stays PENDING. Never invent an evidence reference or quotation. Keep private
+evidence (email text, for example) out of Git: record a reference and a short factual summary here instead.
+
+### 1.2 Decision dependencies
+
+Each decision unlocks only the activities in its own row. **No decision implies another.** For example, D1
+approval does not imply D3 approval, and D3 approval does not approve any document for upload. Administrator
+actions, such as clicking approve in the API, carry out an owner decision. They are never a decision in
+themselves.
+
+| Decision | Outcome | Unlocks | Does not unlock |
+|---|---|---|---|
+| D1 | Approve | E1–E7 for `DSH_OWNER_VOICE_GUIDE.pdf` only | Making it retrievable (E8 needs D3); any agent work (D4); the catalog (D2) |
+| D1 | Reject | Nothing; the voice guide is not uploaded | — |
+| D2 | Approve (warning reviewed) | E1–E7 for the catalog, with the `pdf_active_content:JS` warning kept on record | E8 (D3); D4; the voice guide (D1) |
+| D2 | Approve after re-export | Nothing until the owner supplies the re-exported file. It is then hashed and inspected again. Any warning goes back to the owner before E1. | Upload of the current file |
+| D2 | Reject | Nothing; the catalog is not uploaded | — |
+| D3 | Approve | E8 (sources `approved` → `active`, version activation), **only** for a source whose document was approved under D1 or D2 and has reached `indexed` | Upload of any document; any agent work |
+| D3 | Reject | Nothing; documents may be stored and indexed but are never retrievable | — |
+| D4 | A | A1 and A2 (section 5.3–5.5): one new inactive agent and one role, then audited configuration. Access rules may name only sources unlocked by D1/D2 and D3. | Changing any of the five seeded agents |
+| D4 | B | Planning for a seeded-agent change only. It conflicts with the standing rule that the five seeded agents stay unchanged and inactive, so that conflict must be resolved in writing first. | — |
+| D4 | C | A separate development task (new endpoints, tests, review). No A1/A2. | — |
+| D5 | Draft questions only | D-1 drafting into git-ignored `*.private.json` files, each item `candidate`. Chunk-candidate generation also needs D3 and D4 (and Q1). Owner labelling is still required before any benchmark run. | Treating the report's templates as gold answers; any benchmark result |
+| D5 | Do not use | Nothing from the report; the dataset is built from other owner-approved material | — |
+
+Combined gates: V1 (smoke query) needs D3 and D4 together (plus Q1). Steps that need no owner decision (P2–P5,
+W1, W2, Q1 start-up, V2, X) are administrator steps only. P4 (local super_admin) is already done.
 
 Recording an owner decision:
 
@@ -200,7 +267,8 @@ Verification, after each stage:
 | Blast radius | Benchmark DB only, 2 new rows | Changes a production-named agent's state, which risks being copied as a pattern | Production code surface |
 | Rollback | Simple (5.6) | Must restore the original agent state | Revert the code |
 
-**Recommendation: A.** It is the safest option with the smallest change. It touches no application code, leaves
+**RECOMMENDATION ONLY: A.** This is not an owner decision. D4 stays PENDING until the owner chooses in writing
+(section 1.1). Option A is the safest option with the smallest change. It touches no application code, leaves
 the five seeded agents untouched, and limits the unaudited part to two inert rows: an inactive agent with a
 `public` ceiling and no rules, and a role with no permissions. Every security-relevant change happens through
 the audited API.
@@ -366,7 +434,7 @@ Conclusions:
   relevant to the two owner sources. The other bots' questions mostly target sources that are not ingested.
 - **Tags are not approved categories.** `pos`, `neg` and `safety` may map onto the dataset's answerable,
   unanswerable and safety categories, but only after owner review.
-- **Required path** if D5 is "candidates only":
+- **Required path** if D5 is "draft questions only":
   1. Copy the Owner Agent questions into a git-ignored `*.private.json` draft (`evaluation/annotation/`).
   2. Mark each one `approval: candidate`.
   3. After ingestion, use `python -m scripts.evaluate_retrieval candidates` to propose chunks for each question.
@@ -477,7 +545,7 @@ Each step needs the decisions listed for it. **Stop at the first failure.**
 
 | # | Step | Needs | Verify |
 |---|---|---|---|
-| P1 | Record D1–D5 in section 1 | owner | all boxes filled |
+| P1 | Record each owner decision in the evidence register (1.1) | owner, in writing | evidence fields filled and verified; a decision without evidence stays PENDING and its steps stay blocked |
 | P2 | Launcher set up (7.2); `api --dry-run` in a fresh terminal (7.3) | — | `dry run OK`, target line as in 7.3 |
 | P3 | Start the benchmark API: `& $PY -I $BR api` | P2 | preflight line shows revision `0009_agent_authorization`; `GET /api/v1/health` |
 | P4 | Create the local super_admin with the guarded bootstrap launcher (`docs/LOCAL_BENCHMARK_ADMIN_BOOTSTRAP_PLAN.md`), in a separate fresh terminal. **Never** run `python -m scripts.create_super_admin` directly. | P2 | 1 user, role super_admin |

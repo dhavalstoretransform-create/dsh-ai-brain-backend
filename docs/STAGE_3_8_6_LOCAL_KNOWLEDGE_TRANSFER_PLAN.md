@@ -11,6 +11,12 @@ This document supersedes the earlier Neon-to-local copy plan, whose content it n
 > transfer path below is ready, but checkpoint D has nothing to export until approved content
 > has gone through the pipeline on Neon. Until then, the alternative in section 9 applies.
 
+> **Owner decisions D1–D5 (2026-12-24): all PENDING.** Local ingestion of the owner PDFs is gated by
+> five written owner decisions, tracked with evidence in section 1 of
+> `docs/STAGE_3_8_6_OWNER_APPROVAL_EXECUTION_CHECKLIST.md`. The owner request is
+> `docs/STAGE_3_8_6_OWNER_DECISION_REQUEST.md`. The "recommended" labels in this plan refer only to the
+> choice of target database. They are not owner decisions.
+
 ## 1. Current environment assessment
 
 Assessed on 24 December 2026, read-only. No credentials, passwords, keys or document content were

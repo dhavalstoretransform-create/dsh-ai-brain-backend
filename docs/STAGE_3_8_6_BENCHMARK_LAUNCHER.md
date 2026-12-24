@@ -4,12 +4,17 @@ This is the source of record for the launcher that every benchmark process must 
 described in `docs/STAGE_3_8_6_OWNER_APPROVAL_EXECUTION_CHECKLIST.md` section 7.
 
 - **Install location:** `%LOCALAPPDATA%\dsh-benchmark\bench_run.py`, **outside the repository**. Do not add
-  it to the repository. Current install: 2026-12-24, 19,072 bytes, SHA-256 prefix `1d453968460cc1ca`, identical to the source
-  below. It supersedes `6473441b7c1431ed` (no `--from-containers`) and `d925c54a4acb186d` (no login test).
+  it to the repository. Current install: 2026-12-24, 19,589 bytes, SHA-256 prefix `c0840291ec3b6a45`, identical to the source
+  below (synced into this document on 2026-12-24). It supersedes `1d453968460cc1ca` (no `bootstrap-admin`
+  target), `6473441b7c1431ed` (no `--from-containers`) and `d925c54a4acb186d` (no login test).
 - **Status:**
-  - The launcher has been tested in `--dry-run` and refusal modes only: 26 of 26 tests passed on 2026-12-24
-    (see the end of this document).
-  - It has **not** been run against the database, and no benchmark process has been started.
+  - Safe tests: 27 of 27 passed at install on 2026-12-24 (see the end of this document). They were not re-run
+    for this documentation sync.
+  - Runtime: the database preflight and API startup passed on `1d453968…`
+    (`docs/STAGE_3_8_6_BENCHMARK_RUNTIME_VERIFICATION_REPORT.md`, Run 3). The `bootstrap-admin` target, the
+    preflight and the API passed again on `c0840291…` during the administrator bootstrap
+    (`docs/LOCAL_BENCHMARK_ADMIN_BOOTSTRAP_PLAN.md`, execution record).
+  - No ingestion process has been started.
 
 ## Why a launcher is needed
 
@@ -93,7 +98,8 @@ launcher.
 6. **Validate the built settings:** host, port, database, no URL options, local Qdrant, prefix, resolved storage
    path, downloads off, development environment, local query embedding URL.
 7. **Database preflight** (read-only; skipped by `--dry-run`): `current_database()`, a loopback or private server
-   address, and the revision `0009_agent_authorization`.
+   address, the revision `0009_agent_authorization`, and the number of rows in `users`. For `bootstrap-admin`
+   it prints `users=<n>` and refuses unless `users` is 0, so the bootstrap never adds to existing users.
 8. **Import the target and prove settings identity.** For the API this is
    `app.main.app.state.settings is settings`; for the others, `module.get_settings() is settings`. Exactly one
    settings instance must exist.
@@ -113,6 +119,7 @@ $BR = "$env:LOCALAPPDATA\dsh-benchmark\bench_run.py"
 & $PY -I $BR extractor                # likewise: chunker, embedder, indexer
 & $PY -I $BR query-embedder           # 127.0.0.1:8091
 & $PY -I $BR evaluate -- validate <dataset> --check-db --agent local_evaluation --email <evaluator>
+& $PY -I $BR bootstrap-admin          # once; interactive scripts.create_super_admin; refuses unless users is empty
 ```
 
 Worker flags go after `--`, for example `extractor -- --once`.
@@ -128,7 +135,8 @@ Lives OUTSIDE the repository. Usage (project venv, isolated mode):
     python -I bench_run.py init --from-containers       same, reading the local values from the running containers
     python -I bench_run.py <target> [--dry-run] [-- args...]
 
-Targets: api, extractor, chunker, embedder, indexer, query-embedder, evaluate.
+Targets: api, extractor, chunker, embedder, indexer, query-embedder, evaluate, bootstrap-admin.
+``bootstrap-admin`` runs the unchanged ``scripts.create_super_admin`` (interactive) only if ``users`` is empty.
 
 Fail-closed order: block .env opens -> refuse inherited variables -> set the fixed benchmark
 environment -> remove the dotenv source before any Settings exists -> validate settings ->
@@ -165,6 +173,7 @@ TARGETS = {
     "indexer": "app.workers.indexer",
     "query-embedder": "app.workers.query_embedder",
     "evaluate": "scripts.evaluate_retrieval",
+    "bootstrap-admin": "scripts.create_super_admin",
 }
 
 # Non-secret settings, fixed for every benchmark process (copied from the reviewed local values).
@@ -481,7 +490,7 @@ def main() -> None:
 
         from app.database.session import Database
 
-        async def preflight() -> tuple[str, str | None, str]:
+        async def preflight() -> tuple[str, str | None, str, int]:
             database = Database(settings)
             try:
                 async with database.session_factory() as session:
@@ -489,12 +498,13 @@ def main() -> None:
                     db = (await session.execute(text("select current_database()"))).scalar_one()
                     addr = (await session.execute(text("select inet_server_addr()::text"))).scalar_one()
                     rev = (await session.execute(text("select version_num from alembic_version"))).scalar_one()
-                    return db, addr, rev
+                    users = (await session.execute(text("select count(*) from users"))).scalar_one()
+                    return db, addr, rev, users
             finally:
                 await database.dispose()
 
         try:
-            db, addr, rev = asyncio.run(preflight())
+            db, addr, rev, users = asyncio.run(preflight())
         except Exception as exc:  # noqa: BLE001
             refuse(f"database preflight failed: {type(exc).__name__}")
         print(f"[bench] current_database={db} server_addr={addr or 'socket'} revision={rev}")
@@ -504,6 +514,10 @@ def main() -> None:
             refuse("the database server address is not loopback or private")
         if rev != REVISION:
             refuse(f"revision {rev} is not {REVISION}")
+        if target == "bootstrap-admin":
+            print(f"[bench] users={users}")
+            if users != 0:
+                refuse("users already exist; the bootstrap never overwrites or adds to existing users")
 
     # 6. Import the target and prove it shares the validated settings object.
     import importlib
@@ -543,11 +557,11 @@ if __name__ == "__main__":
 The tests make no database, Qdrant or network connection. They use a fake secrets file and a sentinel `.env`;
 the real repository `.env` is never opened.
 
-Results on 2026-12-24: **26/26 passed.**
+Results at install on 2026-12-24: **27/27 passed.** (Recorded at install; not re-run for this documentation sync.)
 
 | # | What it proves |
 |---|---|
-| 1 | Seven dry runs, one per process (api, extractor, chunker, embedder, indexer, query-embedder, evaluate). Each starts in the backend folder, where the real `.env` exists. Each isolates, validates the target (`127.0.0.1:5433/dsh_ai_brain_benchmark`, prefix `bench`, downloads off), shares one settings object, and prints no credentials. The audit hook would have ended the process had `.env` been opened. |
+| 1 | Eight dry runs, one per target (api, extractor, chunker, embedder, indexer, query-embedder, evaluate, bootstrap-admin). Each starts in the backend folder, where the real `.env` exists. Each isolates, validates the target (`127.0.0.1:5433/dsh_ai_brain_benchmark`, prefix `bench`, downloads off), shares one settings object, and prints no credentials. The audit hook would have ended the process had `.env` been opened. |
 | 2 | Refusals, each with exit 3: inherited `DATABASE_URL` (a Neon-style URL), `PGHOST`, `QDRANT_COLLECTION_PREFIX`, `STORAGE_LOCAL_ROOT` or `EMBEDDING_ALLOW_DOWNLOAD`; a secrets file inside the repository; a missing secrets file; an unknown target (`crawler`) |
 | 3 | Refusal when settings were instantiated before isolation |
 | 4 | The audit hook ends a `dotenv_values()` read of a sentinel `.env` that holds a Neon-style URL, and the sentinel value never appears |
@@ -592,7 +606,7 @@ def check(name, ok, detail=""):
     results.append(ok); print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not ok else ""))
 
 # 1. Every process isolates, validates and shares one settings object (cwd = backend, real .env present).
-for target in ["api", "extractor", "chunker", "embedder", "indexer", "query-embedder", "evaluate"]:
+for target in ["api", "extractor", "chunker", "embedder", "indexer", "query-embedder", "evaluate", "bootstrap-admin"]:
     rc, out = run([target, "--dry-run", "--secrets", str(fake)])
     leaked = "fake-pass-not-real" in out or "fake-qdrant-key" in out or "s" * 48 in out
     check(f"dry run {target}: isolated, same settings, no credentials printed",
