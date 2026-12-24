@@ -75,6 +75,14 @@ The defaults work offline (bundled `tiktoken/cl100k_base` counts, a 4,000-token 
 `CONTEXT_*` settings are in `.env.example`. Details:
 [docs/stage-3/STAGE_3_8_5_CONTEXT_ASSEMBLY.md](stage-3/STAGE_3_8_5_CONTEXT_ASSEMBLY.md).
 
+## Retrieval evaluation (Stage 3.8.6)
+
+`python -m scripts.evaluate_retrieval validate|run|compare|candidates` evaluates retrieval and
+context assembly on a versioned dataset through the production search path (local database only;
+one retrieval audit row per query). Reports go to `evaluation/runs/` (ignored by Git) and carry
+question ids, never query text. The committed dataset is a synthetic fixture, not a benchmark.
+Details: [docs/stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md](stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md).
+
 ## Run tests
 
 ```powershell

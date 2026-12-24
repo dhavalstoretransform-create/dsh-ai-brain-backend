@@ -31,3 +31,8 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Retrieval evaluation output (Stage 3.8.6): reports stay local; private files hold queries and content
+/evaluation/runs/
+/evaluation/annotation/
+*.private.json

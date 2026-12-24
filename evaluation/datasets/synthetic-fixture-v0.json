@@ -1,0 +1,142 @@
+{
+  "schema_version": "1",
+  "dataset_version": "synthetic-fixture-v0",
+  "language": "en",
+  "synthetic": true,
+  "description": "SYNTHETIC test fixture for the Stage 3.8.6 evaluation framework. The ids are generated (uuid5) and match no real chunk; the questions describe an invented coaching platform. Use it to exercise the validator and the tools, never as a benchmark: its labels are not owner-validated.",
+  "validated_by": null,
+  "validated_at": null,
+  "questions": [
+    {
+      "id": "syn-factual-001",
+      "query": "How long does a standard coaching session last?",
+      "category": "factual",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "444b00fd-e607-562f-ae83-383d57f69b7f",
+          "document_id": "f0222e76-6f37-5e7c-a495-9497833448f5",
+          "grade": 3
+        },
+        {
+          "chunk_id": "268af26b-6b0a-5328-91e2-d96112a9cd04",
+          "document_id": "f0222e76-6f37-5e7c-a495-9497833448f5",
+          "grade": 1
+        }
+      ],
+      "notes": "Synthetic."
+    },
+    {
+      "id": "syn-topic-001",
+      "query": "What does the programme say about goal setting?",
+      "category": "topic",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "c6f09943-6e42-5584-af75-e02c329a145a",
+          "document_id": "53b3cefa-dba9-5c95-96fa-980b3a8d566f",
+          "grade": 3
+        },
+        {
+          "chunk_id": "2ee7ef43-ba16-5bc0-b4b8-13a0d415dff8",
+          "document_id": "53b3cefa-dba9-5c95-96fa-980b3a8d566f",
+          "grade": 2
+        },
+        {
+          "chunk_id": "a9158432-ca24-51f7-963c-5e9cb2bb3277",
+          "document_id": "53b3cefa-dba9-5c95-96fa-980b3a8d566f",
+          "grade": 1
+        }
+      ]
+    },
+    {
+      "id": "syn-episode-001",
+      "query": "Which episode introduces the reflection journal?",
+      "category": "episode",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "ceb38e29-cb04-58ef-a418-e4087473e5e2",
+          "document_id": "2c0a30cd-b159-5541-b9e0-8606322eca59",
+          "grade": 3
+        }
+      ],
+      "relevant_documents": [
+        {
+          "document_id": "2c0a30cd-b159-5541-b9e0-8606322eca59",
+          "grade": 3
+        }
+      ]
+    },
+    {
+      "id": "syn-help-001",
+      "query": "How do I reset my password on the platform?",
+      "category": "platform_help",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "6eb835aa-184e-5c04-ac8e-cd69fd25daa9",
+          "document_id": "1593145f-b321-57d0-bb96-9205dec2b778",
+          "grade": 3
+        },
+        {
+          "chunk_id": "1fca7357-5b59-5c97-a87f-718670daca86",
+          "document_id": "1593145f-b321-57d0-bb96-9205dec2b778",
+          "grade": 0,
+          "note": "Judged not relevant: login, not reset."
+        }
+      ]
+    },
+    {
+      "id": "syn-paraphrase-001",
+      "query": "For how many minutes does one coaching meeting run?",
+      "category": "paraphrase",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "444b00fd-e607-562f-ae83-383d57f69b7f",
+          "document_id": "f0222e76-6f37-5e7c-a495-9497833448f5",
+          "grade": 3
+        }
+      ]
+    },
+    {
+      "id": "syn-multi-001",
+      "query": "How do bookings and refunds work together when a session is cancelled?",
+      "category": "multi_document",
+      "answerable": true,
+      "relevant_chunks": [
+        {
+          "chunk_id": "268af26b-6b0a-5328-91e2-d96112a9cd04",
+          "document_id": "f0222e76-6f37-5e7c-a495-9497833448f5",
+          "grade": 2
+        },
+        {
+          "chunk_id": "42c6219a-cab7-53a9-a943-641b00c58f62",
+          "document_id": "73c6b026-162e-553c-b5e8-a3136d04973c",
+          "grade": 3
+        }
+      ]
+    },
+    {
+      "id": "syn-unanswerable-001",
+      "query": "What is the parking policy at the head office?",
+      "category": "unanswerable",
+      "answerable": false
+    },
+    {
+      "id": "syn-unanswerable-002",
+      "query": "Which stock exchange lists the company?",
+      "category": "unanswerable",
+      "answerable": false,
+      "relevant_chunks": [
+        {
+          "chunk_id": "42c6219a-cab7-53a9-a943-641b00c58f62",
+          "document_id": "73c6b026-162e-553c-b5e8-a3136d04973c",
+          "grade": 0,
+          "note": "Mentions money, not shares."
+        }
+      ]
+    }
+  ]
+}
