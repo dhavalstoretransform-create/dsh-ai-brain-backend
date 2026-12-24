@@ -5,11 +5,37 @@ Responses describe configuration only: no document text, no chunk content, no se
 
 import uuid
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt, StringConstraints
 
 from app.modules.knowledge.constants import AccessLevel, SensitivityLevel
 from app.modules.knowledge.schemas import Reason, _Request
+
+# The database CHECK constraints on knowledge_agents (agent_code_format, registry_key_format).
+AGENT_CODE_PATTERN = r"^[A-Z][A-Z0-9_]{1,31}$"
+REGISTRY_KEY_PATTERN = r"^[a-z][a-z0-9_]{1,48}$"
+MAX_AGENT_METADATA_KEYS = 20
+
+MetadataKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+MetadataText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class AgentCreate(_Request):
+    """A new agent record. It is always created inactive, with a ``public`` sensitivity ceiling,
+    no access rules and no role mappings: ``is_active`` and ``max_sensitivity_level`` are not
+    accepted (unknown fields are rejected). Widening it afterwards goes through the existing
+    routes, each of which needs ``knowledge.approve``."""
+
+    agent_code: Annotated[str, StringConstraints(pattern=AGENT_CODE_PATTERN)]
+    registry_key: Annotated[str, StringConstraints(pattern=REGISTRY_KEY_PATTERN)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    # Flat labels only (for example purpose, benchmark_only); no nested structures.
+    metadata: dict[MetadataKey, StrictBool | StrictInt | MetadataText] = Field(
+        default_factory=dict, max_length=MAX_AGENT_METADATA_KEYS
+    )
+    reason: Reason = ""
 
 
 class AgentStateChange(_Request):

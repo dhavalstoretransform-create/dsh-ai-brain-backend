@@ -1,6 +1,6 @@
 # Stage 3.8.6 Phase F: evaluation agent design
 
-**Status: DESIGN ONLY. No agent, user, role mapping or rule has been created.** Implementation and execution need explicit authorization.
+**Status: ENDPOINT IMPLEMENTED (section 3); SETUP NOT DONE.** No agent, user, role mapping or rule has been created in the benchmark database. The setup (section 4) needs explicit authorization.
 
 Approved earlier decisions this design follows:
 1. The evaluation agent comes from a new, audited `POST /knowledge/agents` endpoint (`agents.manage`). It is always created inactive, with a `public` ceiling and no rules, and the endpoint gets tests.
@@ -35,23 +35,90 @@ Approved earlier decisions this design follows:
 
 The five existing agents (OWNER, LEARNING, COACHING, PLATFORM, SALES) are never read for writing, never changed and never mapped.
 
-## 3. Code change needed (Phase F implementation, not yet done)
+## 3. `POST /knowledge/agents` (implemented 2026-12-24)
 
-`POST /knowledge/agents`:
-- **Permission:** `agents.manage`. Creation widens nothing: the agent is inactive with no rules, so `knowledge.approve` is not needed. This is consistent with D4.
-- **Body:** `agent_code`, `registry_key`, `name`, `description`, `reason`, and optional metadata. `is_active` and `max_sensitivity_level` are **not accepted**; they are always `false` and `public`.
-- **Responses:** 201 with the agent view (including the unmet activation prerequisites). 409 on a duplicate code or key; 422 on invalid formats.
-- **Audit:** `agent.created` in `knowledge_audit_logs`, with the actor, client and new values, in the same transaction.
-- **Tests** (unit and integration):
-  - inactive and public at creation, with no rules and no mappings;
-  - `is_active` or a ceiling in the body is rejected;
-  - duplicate code or key gives 409; the five seeded agents are unchanged;
-  - 403 without `agents.manage` (`admin` has it; `member` does not);
-  - the audit row is written;
-  - a newly created agent cannot be activated (409 listing the prerequisites);
-  - `authorize_agent_use` denies it while inactive.
+**Implemented:** the API endpoint, its validation, audit and automated tests.
 
-No migration is needed: the table already supports new rows. Existing tests are not modified.
+**Not implemented (section 4, needs separate authorization):** creating the evaluation agent, the evaluator user, the sensitivity configuration, the document access rules, the role mapping and activation. Phase F is therefore **not finished**.
+
+### Endpoint
+
+`POST /api/v1/knowledge/agents` → **201 Created** with `AgentResponse`.
+
+| Part | File |
+|---|---|
+| Request schema `AgentCreate` | `app/modules/knowledge/agent_schemas.py` |
+| Service `create_agent` | `app/modules/knowledge/agents.py` |
+| Route | `app/api/v1/endpoints/knowledge_agents.py` |
+
+No migration: the existing `knowledge_agents` table and its constraints are used as they are. The existing patterns are reused unchanged: the route dependency `require_permission`, the `transaction(session)` helper, `record_knowledge_event`, `AgentResponse` and `_view`.
+
+### Request (`AgentCreate`; unknown fields are rejected with 422)
+
+| Field | Rule |
+|---|---|
+| `agent_code` | required; `^[A-Z][A-Z0-9_]{1,31}$` (the database `agent_code_format` CHECK) |
+| `registry_key` | required; `^[a-z][a-z0-9_]{1,48}$` (the database `registry_key_format` CHECK) |
+| `name` | required; trimmed; 1–100 characters |
+| `description` | optional; trimmed; at most 2000 characters |
+| `metadata` | optional; flat: at most 20 keys `^[a-z][a-z0-9_]{0,39}$`; values boolean, integer or text of at most 200 characters; no nesting, lists or null |
+| `reason` | optional; the project's `Reason` type |
+
+Not accepted, because any unknown field gives 422: `is_active`, `active`, `enabled`, `max_sensitivity_level`, `sensitivity_ceiling`, `roles`, `role_mappings`, `access_rules`, `document_access_rules`, `source_access_rules`, `permissions`, `id`, `created_by_id`, `updated_by_id`.
+
+### Response (`AgentResponse`, the existing schema)
+
+`id`, `agent_code`, `registry_key`, `name`, `description`, `is_active` (always `false`), `max_sensitivity_level` (always `public`), `access_rule_count` (0), `roles` (`[]`), `activation_prerequisites_met` (`false`), `activation_problems` (`["no_role_mapping", "no_access_rule", "no_content_rule"]`), `created_at`, `updated_at`.
+
+### Errors
+
+| Status | When |
+|---|---|
+| 401 | not signed in |
+| 403 `permission_denied` | no `agents.manage` |
+| 422 | invalid, missing or unknown fields |
+| 409 `conflict` | the `agent_code` or `registry_key` is already used |
+
+### Authorization
+
+- The route dependency `require_permission(agents.manage)` **and** the service check `_require(actor, MANAGE, "create", …)`: two layers.
+- **No role-name bypass.** `super_admin` can create only because its seeded role holds `agents.manage`; with that permission removed it gets 403 (tested).
+- `knowledge.approve` is not needed, because a new agent reaches nothing (D4). Widening it later (ceiling, rules, mapping, activation) still needs `knowledge.approve` through the existing routes.
+
+### Defaults (set by the service, not by the caller)
+
+`is_active=false`, `max_sensitivity_level='public'`, no rows in `knowledge_agent_access` or `knowledge_agent_roles`, and `created_by_id` and `updated_by_id` set to the actor.
+
+### Duplicates and existing agents
+
+An existing code or key is refused before any write; a concurrent duplicate is caught at insert. Both give 409 and roll back. Existing agent rows are never read for writing or updated.
+
+### Audit (fail closed)
+
+- One `agent.created` row in `knowledge_audit_logs`: actor, entity (the new agent ID), IP address and user agent, request ID, timestamp, and new values (`agent_code`, `registry_key`, `name`, `is_active`, `max_sensitivity_level`, `metadata`, and `reason` if given). The description is not copied into the audit row; values go through the existing `redact`.
+- The audit row is written in the **same transaction** as the agent. If writing the audit row fails (a database error or an exception), the whole request rolls back and no agent exists. This is tested, and a mutation that commits before the audit row makes both of those tests fail.
+
+### Tests (all passing)
+
+| File | Tests | Covers |
+|---|---|---|
+| `tests/unit/test_agent_create_schema.py` | 30 | valid request; state and grant fields refused; patterns equal the model's CHECK constraints; valid and invalid codes, keys, names, descriptions and metadata |
+| `tests/integration/test_knowledge_agent_create_api.py` | 56 | 401; 403 for `coach`, `member`, and `member` with `knowledge.approve`; `admin` (`agents.manage` only) creates an inactive `public` agent with 0 rules and 0 mappings and one audit row; minimal body and trimming; 15 privilege-related fields give 422, even for `owner`; 21 invalid values give 422; 4 missing-field cases give 422; code, key or both clashing gives 409 with the existing agent byte-identical and no audit row; creating twice gives 409 and keeps the first; other agents untouched; a new agent cannot be activated (409, audited) or used by anyone, `super_admin` included; `super_admin` without `agents.manage` gives 403; `super_admin` creates through its permission; an audit failure (database error, or exception) leaves no agent and no audit row |
+
+**Results (isolated runner, database `127.0.0.1:5433/dsh_ai_brain_test`, `.env` not read):**
+- focused endpoint tests: 56/56;
+- schema tests: 30/30;
+- agent, authorization and knowledge-module tests (`test_agent_*`, `test_auth`, `test_knowledge_*`, `test_retrieval_search_api`): **538 passed**;
+- **full suite: 2044 passed, 3 skipped, 0 failed** (7 min 53 s). That is the previous 1958 plus 86 new tests. The skips are the same as before: 2 model-download tests and 1 POSIX-only sandbox test.
+
+**Mutation checks** (the file was restored byte for byte after each):
+- new agents created active: 2 tests fail;
+- a commit before the audit row: both audit-failure tests fail;
+- the service permission check removed: still blocked by the route dependency (403), as intended.
+
+### Benchmark database after implementation (read-only check)
+
+The 5 agents are unchanged: inactive, `public`, and their `updated_at` is still the seed time. There are 0 access rules, 0 role mappings, 0 retrieval events and 0 `agent.created` audit rows. A snapshot of the benchmark database and Qdrant is identical to the one taken after activation. The tests ran only against `dsh_ai_brain_test`.
 
 ## 4. Benchmark setup sequence (after authorization; each step through the API and audited)
 

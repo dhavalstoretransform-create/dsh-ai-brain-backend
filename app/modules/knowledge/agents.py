@@ -1,9 +1,11 @@
-"""Agent administration (Stage 3.8.2 Part B): activation, sensitivity ceiling, access rules and
-role mappings. Agents are addressed by registry key (``owner``, ``learning``, ...).
+"""Agent administration (Stage 3.8.2 Part B): creation (Stage 3.8.6), activation, sensitivity
+ceiling, access rules and role mappings. Agents are addressed by registry key (``owner``,
+``learning``, ...).
 
 Permissions (decision D4):
 
-* every operation requires ``agents.manage``;
+* every operation requires ``agents.manage``; creating an agent needs nothing more, because a new
+  agent is inactive, ``public``, without rules or mappings, and so reaches nothing;
 * a change that widens what an agent can reach also requires ``knowledge.approve``: activating,
   raising the sensitivity ceiling, a metadata / retrieve / full rule, adding a role mapping;
 * a change that narrows it needs only ``agents.manage``: deactivating, lowering the ceiling, a
@@ -23,12 +25,14 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.client import ClientInfo
-from app.core.exceptions import InvalidInputError, NotFoundError, PermissionDeniedError
+from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError, PermissionDeniedError
 from app.modules.authentication.principal import AuthenticatedUser
 from app.modules.knowledge import service
 from app.modules.knowledge.agent_policy import activation_problems
@@ -117,6 +121,68 @@ async def list_agents(session: AsyncSession, actor: AuthenticatedUser) -> list[A
 async def get_agent(session: AsyncSession, actor: AuthenticatedUser, key: str) -> AgentView:
     _require(actor, MANAGE, "get", key)
     return await _view(session, await _agent(session, key))
+
+
+async def create_agent(
+    session: AsyncSession,
+    actor: AuthenticatedUser,
+    *,
+    agent_code: str,
+    registry_key: str,
+    name: str,
+    description: str = "",
+    metadata: dict[str, Any] | None = None,
+    reason: str = "",
+    client: ClientInfo | None = None,
+) -> AgentView:
+    """Register a new agent (``agents.manage``). It is always inactive, with a ``public`` ceiling,
+    no access rules and no role mappings, so creating it widens nothing (D4) and it cannot be used
+    until an approver adds rules and a mapping and activates it. Existing agents are never changed:
+    a code or registry key already in use is a 409. Audited as ``agent.created``."""
+    _require(actor, MANAGE, "create", registry_key)
+    clash = await session.scalar(
+        select(KnowledgeAgent.id).where(
+            or_(KnowledgeAgent.agent_code == agent_code, KnowledgeAgent.registry_key == registry_key)
+        )
+    )
+    if clash is not None:
+        raise ConflictError("An agent with this code or registry key already exists.")
+    agent = KnowledgeAgent(
+        agent_code=agent_code,
+        registry_key=registry_key,
+        name=name,
+        description=description,
+        is_active=False,
+        max_sensitivity_level=SensitivityLevel.PUBLIC.value,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        metadata_=dict(metadata or {}),
+    )
+    session.add(agent)
+    try:
+        await session.flush()
+    except IntegrityError:  # registered concurrently: the caller's transaction is rolled back
+        raise ConflictError("An agent with this code or registry key already exists.") from None
+    await session.refresh(agent)
+    record_knowledge_event(
+        session,
+        "agent.created",
+        AuditEntity.AGENT,
+        agent.id,
+        actor_id=actor.id,
+        client=client,
+        new_values={
+            "agent_code": agent.agent_code,
+            "registry_key": agent.registry_key,
+            "name": agent.name,
+            "is_active": False,
+            "max_sensitivity_level": agent.max_sensitivity_level,
+            "metadata": agent.metadata_,
+            **({"reason": reason} if reason else {}),
+        },
+    )
+    logger.info("agent_admin.created agent=%s actor=%s", agent.registry_key, actor.id)
+    return await _view(session, agent)
 
 
 async def activate(

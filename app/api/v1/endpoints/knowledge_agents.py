@@ -1,10 +1,13 @@
-"""Agent administration endpoints (Stage 3.8.2 Part B).
+"""Agent administration endpoints (Stage 3.8.2 Part B; creation added in Stage 3.8.6).
 
-Every route requires ``agents.manage`` (route dependency). Changes that widen what an agent can
-reach also need ``knowledge.approve``, checked in ``app.modules.knowledge.agents`` before anything
-is written (decision D4): activation, raising the ceiling, a metadata / retrieve / full rule, a
-role mapping. Activation also needs every prerequisite (D3); a refusal is a 409 listing them and
-is audited. Every change is audited; nothing is granted or activated by default.
+Every route requires ``agents.manage`` (route dependency). ``POST /knowledge/agents`` registers a
+new agent that is always inactive, ``public``, without rules or role mappings (it reaches nothing,
+so ``agents.manage`` is enough); an existing code or key is a 409 and existing agents never change.
+Changes that widen what an agent can reach also need ``knowledge.approve``, checked in
+``app.modules.knowledge.agents`` before anything is written (decision D4): activation, raising the
+ceiling, a metadata / retrieve / full rule, a role mapping. Activation also needs every
+prerequisite (D3); a refusal is a 409 listing them and is audited. Every change is audited;
+nothing is granted or activated by default.
 
 ``{agent_key}`` is the agent's registry key (``owner``, ``learning``, ``coaching``, ``platform``,
 ``sales``). ``{role_id}`` is a role's id (a role name is accepted too).
@@ -23,6 +26,7 @@ from app.modules.knowledge.agent_policy import ActivationRefusedError
 from app.modules.knowledge.agent_schemas import (
     AccessRuleResponse,
     AccessRuleSet,
+    AgentCreate,
     AgentResponse,
     AgentRoleGrant,
     AgentRoleResponse,
@@ -74,6 +78,25 @@ def _role(view: agents.AgentRoleView) -> AgentRoleResponse:
 @router.get("", response_model=list[AgentResponse])
 async def list_agents(actor: AgentManager, session: DbSession) -> list[AgentResponse]:
     return [_agent(view) for view in await agents.list_agents(session, actor)]
+
+
+@router.post("", response_model=AgentResponse, status_code=status.HTTP_201_CREATED)
+async def create_agent(
+    body: AgentCreate, actor: AgentManager, session: DbSession, client: ClientDep
+) -> AgentResponse:
+    async with transaction(session):
+        view = await agents.create_agent(
+            session,
+            actor,
+            agent_code=body.agent_code,
+            registry_key=body.registry_key,
+            name=body.name,
+            description=body.description,
+            metadata=body.metadata,
+            reason=body.reason,
+            client=client,
+        )
+    return _agent(view)
 
 
 @router.get("/{agent_key}", response_model=AgentResponse)
