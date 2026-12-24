@@ -56,14 +56,15 @@ Where evidence was looked for:
 
 ## Environment verification status
 
-"Runtime" means recorded evidence from an executed run. "Static" means a file check made during this assessment.
-Nothing was re-run in this assessment.
+"Runtime" means recorded evidence from an executed run. "Historical tests" means recorded results of the
+launcher's automated safe tests, which make no real database connection and are never counted as runtime
+evidence. "Static" means a file check made during this assessment. Nothing was re-run in this assessment.
 
 | Check | Status | Type | Evidence |
 |---|---|---|---|
 | Launcher installed | PASS | Static (today) | `%LOCALAPPDATA%\dsh-benchmark\bench_run.py`, 19,589 bytes |
 | Launcher checksum matches the source of record | PASS (resolved 2026-12-24) | Static (today) | Installed SHA-256 prefix `c0840291ec3b6a45`. `docs/STAGE_3_8_6_BENCHMARK_LAUNCHER.md` was synced: its embedded source hashes to the same value (LF line endings), and its embedded tests equal the installed test file. Before the sync, it held the earlier `1d453968460cc1ca`, which had no `bootstrap-admin` target. |
-| Launcher tests | PASS (recorded) | Runtime | 26/26 on `1d453968…` (runtime report, Run 3). 27/27 recorded for `c0840291…` with the bootstrap target. Not re-run today. |
+| Launcher tests | PASS (recorded) | Historical tests | 26/26 on `1d453968…` (recorded in the runtime report, Run 3). 27/27 at install of the `bootstrap-admin` version, recorded only in the session log; that log does not by itself tie the run to `c0840291…`. The tests are dry runs and refusals. They do not cover the `users already exist` refusal, which is supported by static inspection only. Not re-run today. |
 | Secrets file exists, outside the repository | PASS | Static (today) | `bench-secrets.json`, 396 bytes, created by `init --from-containers` with a passing login test (Run 3) |
 | Secrets file ACL | PASS | Static (today) | Owner `DESKTOP-EL013SD\Admin`. Explicit entries only: `NT AUTHORITY\SYSTEM`, `BUILTIN\Administrators` and the current user, all FullControl. Inheritance disabled. No other principal. This matches the launcher's allowed set. |
 | Database preflight | PASS (recorded) | Runtime | Run 3: `current_database=dsh_ai_brain_benchmark server_addr=172.18.0.2/32 revision=0009_agent_authorization`. It passed again under `c0840291…` during the bootstrap (`users=0`). |

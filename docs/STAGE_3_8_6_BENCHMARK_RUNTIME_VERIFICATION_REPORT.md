@@ -2,7 +2,10 @@
 
 Date: 2026-12-24
 
-**Final status: FAIL (blocked before execution).**
+> **Current status (updated 2026-12-24): PASS, from Run 3** (section "Run 3: actual execution", near the end).
+> Run 3 used launcher `1d453968460cc1ca`. The sections below are kept as the history of the earlier attempts.
+
+**Original status of this report: FAIL (blocked before execution).** It was superseded by Run 3.
 
 The required external launcher and secrets file do not exist at `%LOCALAPPDATA%\dsh-benchmark\`. The task says to
 stop when secrets are missing, so no process was started and no database or Qdrant connection was made. No

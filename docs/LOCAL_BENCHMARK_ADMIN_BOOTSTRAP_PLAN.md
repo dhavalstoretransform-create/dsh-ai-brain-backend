@@ -1,7 +1,13 @@
 # Local Benchmark Administrator Bootstrap Plan
 
-Status: **prepared, not executed.** No user has been created, and nothing was written to any database, Qdrant
-collection or configuration.
+> **Current status (updated 2026-12-24): executed, PASS.** The bootstrap ran once through
+> `bench_run.py bootstrap-admin` (launcher `c0840291ec3b6a45`) and created one `super_admin` in
+> `dsh_ai_brain_benchmark` only. It was verified by separate read-only checks and a login test (V1–V11). See
+> "Execution record" at the end of this document. Do not run the bootstrap again: the launcher refuses when
+> `users` is not empty.
+
+Original status when this plan was written: **prepared, not executed.** No user had been created, and nothing had
+been written to any database, Qdrant collection or configuration.
 
 Facts used here were checked read-only on 2026-12-24.
 
