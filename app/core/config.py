@@ -200,6 +200,38 @@ class Settings(BaseSettings):
     # unless there are more ids than this (0: never narrow). Narrowing is not authorisation.
     RETRIEVAL_FILTER_MAX_IDS: int = Field(default=1000, ge=0, le=10_000)
 
+    # --- Stage 3.8.5: context assembly (app.modules.rag.context, internal, no endpoint) ---
+    # Token budget of one assembled context (the rendered text: wrapper, provenance lines and
+    # excerpts). When the downstream model's input window is known, set CONTEXT_WINDOW_TOKENS:
+    # the budget is then also at most window - CONTEXT_RESERVED_TOKENS (system instructions, the
+    # user's message and the answer). No model window is assumed when it is unset.
+    CONTEXT_MAX_TOKENS: int = Field(default=4000, ge=256, le=1_000_000)
+    CONTEXT_WINDOW_TOKENS: int | None = Field(default=None, ge=1024, le=10_000_000)
+    CONTEXT_RESERVED_TOKENS: int = Field(default=2000, ge=0, le=1_000_000)
+    # Counts the budget: "tiktoken/cl100k_base" (bundled, exact, offline), a Hugging Face
+    # tokenizer "huggingface/<repo>[@<revision>]" (read from the local cache only, never
+    # downloaded by the API), or "estimate" (a conservative character-based estimate).
+    # CONTEXT_TOKENIZER_FALLBACK: when the named tokenizer cannot be used, estimate instead
+    # (the result says so) rather than returning a "tokenizer_unavailable" context.
+    CONTEXT_TOKENIZER: str = Field(
+        default="tiktoken/cl100k_base", pattern=rf"^(estimate|{TOKENIZER_NAME_PATTERN})$"
+    )
+    CONTEXT_TOKENIZER_FALLBACK: bool = True
+    CONTEXT_ESTIMATE_CHARS_PER_TOKEN: float = Field(default=3.0, ge=1.0, le=6.0)
+    # Near-duplicate detection: word shingles of this many words; a lower-ranked excerpt is
+    # dropped when its shingles overlap a kept excerpt this much (Jaccard, or the share of its own
+    # shingles found there) AND it adds no word that the kept excerpt lacks.
+    CONTEXT_DEDUP_SHINGLE_WORDS: int = Field(default=5, ge=2, le=12)
+    CONTEXT_DEDUP_JACCARD: float = Field(default=0.8, ge=0.5, le=1.0)
+    CONTEXT_DEDUP_CONTAINMENT: float = Field(default=0.9, ge=0.5, le=1.0)
+    # An excerpt that does not fit is cut at a sentence or word boundary (and marked truncated)
+    # only if at least this many of its content tokens fit; otherwise it is left out.
+    CONTEXT_TRUNCATION: bool = True
+    CONTEXT_MIN_TRUNCATED_TOKENS: int = Field(default=64, ge=16, le=4000)
+    # Input bounds: results per assembly and characters per excerpt (larger input is refused).
+    CONTEXT_MAX_INPUT_RESULTS: int = Field(default=20, ge=1, le=200)
+    CONTEXT_MAX_INPUT_CHARS: int = Field(default=50_000, ge=1000, le=1_000_000)
+
     # --- Stage 3.8.3: query embedding service (python -m app.workers.query_embedder) ---
     # A separate process loads the embedding model (EMBEDDING_*) once and embeds retrieval
     # queries; the API calls it over loopback HTTP and never loads a model. Both sides read these.
@@ -363,6 +395,7 @@ class Settings(BaseSettings):
         "EMBEDDING_GPU_MEMORY_FRACTION",
         "EMBEDDING_MAX_COST_PER_JOB",
         "EMBEDDING_PRICE_PER_MILLION_TOKENS",
+        "CONTEXT_WINDOW_TOKENS",
         mode="before",
     )
     @classmethod
@@ -425,6 +458,13 @@ class Settings(BaseSettings):
             raise ValueError("RETRIEVAL_DEFAULT_LIMIT must not exceed RETRIEVAL_MAX_LIMIT")
         if self.RETRIEVAL_MAX_CANDIDATES < self.RETRIEVAL_MAX_LIMIT:
             raise ValueError("RETRIEVAL_MAX_CANDIDATES must be at least RETRIEVAL_MAX_LIMIT")
+        if self.CONTEXT_MAX_INPUT_RESULTS < self.RETRIEVAL_MAX_LIMIT:
+            raise ValueError("CONTEXT_MAX_INPUT_RESULTS must be at least RETRIEVAL_MAX_LIMIT")
+        if (
+            self.CONTEXT_WINDOW_TOKENS is not None
+            and self.CONTEXT_WINDOW_TOKENS - self.CONTEXT_RESERVED_TOKENS < 256
+        ):
+            raise ValueError("CONTEXT_WINDOW_TOKENS - CONTEXT_RESERVED_TOKENS must leave at least 256 tokens")
         return self
 
     @property

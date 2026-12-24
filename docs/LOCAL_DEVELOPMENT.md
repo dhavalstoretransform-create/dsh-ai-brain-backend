@@ -67,6 +67,14 @@ with a `retrieve` or `full` access rule. All five real agents are inactive with 
 every search answers 403 until an administrator sets one up (Stage 3.8.2 agent endpoints). Details:
 [docs/stage-3/STAGE_3_8_4_RETRIEVAL_API.md](stage-3/STAGE_3_8_4_RETRIEVAL_API.md).
 
+## Context assembly (Stage 3.8.5)
+
+Internal only, with no endpoint and nothing to start: `app.modules.rag.context.assemble_context`
+turns a search result into deduplicated, token-budgeted, untrusted context for a future agent.
+The defaults work offline (bundled `tiktoken/cl100k_base` counts, a 4,000-token budget); the
+`CONTEXT_*` settings are in `.env.example`. Details:
+[docs/stage-3/STAGE_3_8_5_CONTEXT_ASSEMBLY.md](stage-3/STAGE_3_8_5_CONTEXT_ASSEMBLY.md).
+
 ## Run tests
 
 ```powershell

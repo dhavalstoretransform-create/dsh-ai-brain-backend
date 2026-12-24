@@ -606,6 +606,7 @@ def test_an_expired_rule_authorises_nothing(ctx: Ctx) -> None:
 
 def test_a_rule_expiring_while_searching_is_honoured(ctx: Ctx) -> None:
     """The rule is live when the search starts and expired by the time PostgreSQL re-checks."""
+    ctx.token("coach")  # log in first: user creation and password hashing must not use up the window
     rule_expiry = datetime.now(UTC) + timedelta(milliseconds=300)
 
     async def expire_soon(session: AsyncSession) -> None:
