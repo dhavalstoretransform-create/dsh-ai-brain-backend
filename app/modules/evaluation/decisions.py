@@ -121,19 +121,32 @@ def reviewer_name_problem(name: str) -> str | None:
 
 def validate_decisions(decisions: ReviewDecisions, loaded: LoadedDataset) -> list[Issue]:
     """Problems of a decisions file against the dataset version it judges."""
+    return validate_decisions_for(
+        decisions,
+        version=loaded.dataset.dataset_version,
+        checksum=loaded.checksum,
+        ids=[q.id for q in loaded.dataset.questions],
+    )
+
+
+def validate_decisions_for(
+    decisions: ReviewDecisions, *, version: str, checksum: str, ids: list[str]
+) -> list[Issue]:
+    """The same rules for any versioned dataset whose items have ids (``question_id`` holds the item id,
+    e.g. a multi-turn conversation id)."""
     issues: list[Issue] = []
     if decisions.schema_version != DECISIONS_SCHEMA_VERSION:
         issues.append(Issue("schema_version", f"must be {DECISIONS_SCHEMA_VERSION!r}"))
-    if decisions.dataset_version != loaded.dataset.dataset_version:
+    if decisions.dataset_version != version:
         issues.append(Issue("dataset_version", "differs from the dataset's version"))
     if not _SHA256.match(decisions.dataset_checksum):
         issues.append(Issue("dataset_checksum", "must be a lowercase SHA-256 hex digest"))
-    elif decisions.dataset_checksum != loaded.checksum:
+    elif decisions.dataset_checksum != checksum:
         issues.append(
             Issue("dataset_checksum", "differs from the dataset's canonical checksum (wrong version)")
         )
 
-    ids = {q.id for q in loaded.dataset.questions}
+    known = set(ids)
     seen: dict[str, int] = {}
     decided = False
     for i, d in enumerate(decisions.decisions):
@@ -141,7 +154,7 @@ def validate_decisions(decisions: ReviewDecisions, loaded: LoadedDataset) -> lis
         if d.question_id in seen:
             issues.append(Issue(f"{where}.question_id", f"duplicate of decisions[{seen[d.question_id]}]"))
         seen.setdefault(d.question_id, i)
-        if d.question_id not in ids:
+        if d.question_id not in known:
             issues.append(Issue(f"{where}.question_id", "not a question of the dataset"))
         if d.decision is Decision.PENDING:
             if d.decided_at is not None or d.correction is not None:
@@ -174,12 +187,25 @@ def validate_decisions(decisions: ReviewDecisions, loaded: LoadedDataset) -> lis
 
 def parse_decisions(data: Any, loaded: LoadedDataset, *, path: str | None = None) -> LoadedDecisions:
     """Validate a parsed decisions file against its dataset. Raises ``DatasetError`` with every problem."""
+    return parse_decisions_for(
+        data,
+        version=loaded.dataset.dataset_version,
+        checksum=loaded.checksum,
+        ids=[q.id for q in loaded.dataset.questions],
+        path=path,
+    )
+
+
+def parse_decisions_for(
+    data: Any, *, version: str, checksum: str, ids: list[str], path: str | None = None
+) -> LoadedDecisions:
+    """``parse_decisions`` for any versioned dataset whose items have ids."""
     try:
         decisions = ReviewDecisions.model_validate(data)
     except ValidationError as exc:
         issues = [Issue(_location(tuple(e["loc"])), e["msg"]) for e in exc.errors(include_input=False)]
         raise DatasetError(issues) from None
-    issues = validate_decisions(decisions, loaded)
+    issues = validate_decisions_for(decisions, version=version, checksum=checksum, ids=ids)
     if issues:
         raise DatasetError(issues)
     return LoadedDecisions(
@@ -196,12 +222,19 @@ def load_decisions(path: str | Path, loaded: LoadedDataset) -> LoadedDecisions:
 
 def template(loaded: LoadedDataset) -> dict[str, Any]:
     """An empty decisions file for a dataset version: every question pending, no reviewer."""
+    return template_for(
+        loaded.dataset.dataset_version, loaded.checksum, [q.id for q in loaded.dataset.questions]
+    )
+
+
+def template_for(version: str, checksum: str, ids: list[str]) -> dict[str, Any]:
+    """An empty decisions file for any versioned dataset whose items have ids."""
     return {
         "schema_version": DECISIONS_SCHEMA_VERSION,
-        "dataset_version": loaded.dataset.dataset_version,
-        "dataset_checksum": loaded.checksum,
+        "dataset_version": version,
+        "dataset_checksum": checksum,
         "reviewer": None,
-        "decisions": [{"question_id": q.id, "decision": "pending"} for q in loaded.dataset.questions],
+        "decisions": [{"question_id": i, "decision": "pending"} for i in ids],
     }
 
 

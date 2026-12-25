@@ -544,6 +544,8 @@ the chunk text, so they say nothing about retrieval quality.
 | File | What it proves |
 |---|---|
 | `tests/unit/test_evaluation_dataset.py` (25) | Every schema and cross-field rule; English-only queries; duplicate JSON keys, encoding, size; checksum stability; no query text in errors |
+| `tests/unit/test_evaluation_multiturn.py` (53) | Multi-turn schema, conversational intents, social turns, recommendation ground truth and every structural, evidence, dependency, entity, category and status rule; drafts refused by the benchmark loader and a released version accepted; checksum, BOM, duplicate keys, write-once versions; decisions bound to the version and a confirmed human reviewer |
+| `tests/unit/test_evaluation_multiturn_metrics.py` (12) | Conversational, scope and recommendation metrics (zero-target unsupported-recommendation rate); per-turn Recall/Hit/MRR/nDCG on scorable turns only; context and position splits; judgement denominators; missing judgements never counted; conversation-level results; long-conversation degradation; no combined score |
 | `tests/unit/test_evaluation_metrics.py` (15) | Hand-calculated precision, recall, hit rate, RR and nDCG; empty results; fewer than K; duplicates; unjudged chunks; documents counted once; thresholds; distributions |
 | `tests/unit/test_evaluation_context.py` (10) | Real Stage 3.8.5 assemblies: covered, covered through a duplicate, lost over budget, lost as a duplicate of an excluded excerpt, truncated, empty, no results, unanswerable, provenance changes |
 | `tests/unit/test_evaluation_report.py` (52) | Aggregation (scored vs excluded vs failed), unanswerable reporting, latency cold and warm, categories, Markdown banners, no query text in reports, private file only on opt-in, no overwrite, metric directions, comparability, thresholds, threshold file validation, local-database guard, option validation, no secrets in the captured configuration |
@@ -567,5 +569,203 @@ the service token, the audit key or a password. No public report contained query
 - Latency depends on the machine, the model device and the load. Compare runs from the same
   environment.
 - The evaluation adds one retrieval audit row per query (purged with the usual retention script).
-- Out of scope: answer generation and judging, orchestration, memory, multi-turn evaluation, a
+- Out of scope: answer generation and judging, orchestration, memory, running a multi-turn
+  evaluation against a live system (the multi-turn dataset and scoring exist; see section 15), a
   frontend, fine-tuning, and automatic model or parameter changes.
+
+## 15. Multi-turn benchmark (dsh-multiturn-evaluation)
+
+A separate dataset family for conversations. It has its own schema, versions, review decisions,
+checksums and change log, and it never reads or changes a retrieval benchmark version. Code:
+`app/modules/evaluation/multiturn.py` (schema and rules) and `multiturn_metrics.py` (scoring). Both
+are pure: no database, network or settings. Phase H building blocks are reused, not copied: `Issue`
+and `DatasetError`, the canonical checksum, the English rule, the review and validation statuses,
+`quote_in_text`, the duplicate-key reader and `write_new_version`. Human decisions use the same
+rules through `decisions.validate_decisions_for`, `parse_decisions_for` and `template_for`; the
+decision's `question_id` holds the conversation id.
+
+### 15.1 Format (schema "1")
+
+One file is one version: `schema_version`, `dataset_name` (`dsh-multiturn-evaluation`),
+`dataset_version`, `language` (`en`), `synthetic` (false), `description`, `created_at`,
+`validated_by`, `validated_at`, `sources` (document id, version id, slug), `conversations` and
+`history`.
+
+**Conversation fields:**
+
+| Field | Rules |
+|---|---|
+| `conversation_id` | Unique; `MT-<CODE>-<NNN>` by convention |
+| `category` | `context_retention`, `entity_resolution`, `follow_up`, `refinement`, `user_correction`, `clarification`, `multi_document`, `topic_switch`, `unanswerable_follow_up`, `long_conversation` |
+| `difficulty` | `easy`, `medium`, `hard` |
+| `description`, `initial_context`, `expected_behavior`, `expected_answer`, `evaluation_criteria` | What is tested, an optional starting premise, the expected overall behaviour and outcome, and 1–20 checkable criteria |
+| `turns` | 3–10 turns in order; `long_conversation` has 12–15. `turn_id` runs 1..n. |
+| `evidence_chunk_ids`, `expected_document_ids` | Every turn's evidence chunks and documents, in order of first appearance (checked) |
+| `context_dependencies` | One entry per turn that needs context: `turn_id`, `depends_on` (earlier turns only), `kind` (`entity`, `topic`, `constraint`, `correction`, `clarification`, `prior_answer`) and `description` |
+| `entity_references` | `turn_id`, `mention` (must occur in that turn's message), `refers_to`, `introduced_in_turn` (an earlier turn) |
+| `review_status`, `validation_status`, `reviewed_by`, `reviewed_at`, `reviewer_notes` | As for review manifests (section 4.1): a draft has no reviewer; approved means validated |
+
+**Turn fields:**
+
+| Field | Rules |
+|---|---|
+| `user_message` | English, 1–2,000 characters |
+| `answerability` / `expected_behavior` | answerable: `answer`, `apply_correction` (needs a `correction` dependency) or `correct_premise`; partial: `answer_partial`; unanswerable: `decline`; ambiguous: `clarify` (2+ `interpretations`) |
+| `expected_answer` | Required, except null for unanswerable turns. For `clarify` it is what to ask. |
+| `context_required` | True exactly when the turn has a dependency entry; false for turn 1 |
+| `expected_retrieval_behavior` | `retrieve`, `rewrite_and_retrieve` (needs context), `reuse_context` (cites only chunks cited earlier) or `none` (no evidence unless ambiguous) |
+| `standalone_query` | The reference rewrite. Required when the turn searches and absent otherwise; for a rewrite it must differ from the message. |
+| `evidence` | One entry per chunk: `chunk_id`, `document_id`, `grade` 1–3, `quotes` (1–5, verbatim). Required for answerable and partial turns; none for unanswerable turns. |
+| `evidence_chunk_ids` | The evidence chunks, in order (checked) |
+| `unavailable_reason` | Required for unanswerable and partial turns, and only for them |
+
+**Category rules:**
+
+| Category | Needs |
+|---|---|
+| context_retention | A dependency two or more turns back |
+| entity_resolution | An entity reference |
+| follow_up | Two or more context turns |
+| refinement | A `constraint` dependency |
+| user_correction | A correction or premise turn |
+| clarification | A `clarify` turn, and a later turn depending on it with kind `clarification` |
+| multi_document | A turn citing two documents |
+| topic_switch | A later self-contained turn that searches |
+| unanswerable_follow_up | An unanswerable turn that needs context |
+| long_conversation | Three or more context turns |
+
+Duplicate conversation ids and identical message scripts are errors. Repeated openings and
+near-duplicates are warnings. A chunk must be cited under one document everywhere.
+
+**Draft and released versions.** `parse_multiturn_draft` accepts drafts; a draft may not contain
+approved conversations. `load_multiturn_dataset`, the only loader a benchmark run may use, also
+requires `validated_by`, `validated_at`, and every conversation approved and validated. A
+multi-turn file is not a valid single-question dataset, and the reverse is also true.
+
+### 15.2 Evaluation design
+
+Retrieval and generation are reported separately. There is no combined score.
+
+**Turn level, retrieval (computed).** A turn is scored when it searches and is answerable or
+partial (`multiturn.scorable`). The system's ranked chunk ids are scored against the turn's graded
+evidence with the section 5 functions: Recall@K, Hit@K, MRR and nDCG@K. The results are reported:
+- overall;
+- for context-required turns against self-contained ones (context loss);
+- by turn position (1–3, 4–6, 7–10, 11–15);
+- by category.
+
+Today the platform has no conversation history (`RetrievalSearchRequest` takes `query` and
+`limit`), so a run searches with the reference `standalone_query`. That measures retrieval given a
+perfect rewrite. A future system's own rewrite can be scored the same way.
+
+**Turn level, generation (judged).** A person, or a grader validated against people, records
+these judgements:
+- `context_resolved` and `follow_up_understood` (on context turns);
+- `entity_resolved` (on turns with references);
+- `rewrite_correct` (on rewrite turns);
+- `behavior_correct` (on every turn);
+- `answer_grounded` and `evidence_correct` (on answerable and partial turns);
+- `unsupported_claim` (on every turn);
+- `state_consistent` (from turn 2).
+
+Each judgement is reported as a rate over the turns it applies to, with a `not_judged` count. A
+missing judgement is never counted as a pass.
+
+**Conversation level:**
+- completion accuracy: every turn behaved correctly;
+- context retention: the mean share of context turns resolved;
+- state consistency;
+- correction handling;
+- topic switching;
+- multi-document reasoning: grounded cross-document turns;
+- long-conversation degradation: retrieval recall and behaviour in turns 1–5 against turns 10+ of
+  12+ turn conversations;
+- unanswerable handling and the unsupported-answer rate on unanswerable turns.
+
+### 15.3 Building and reviewing (private data outside Git)
+
+`%LOCALAPPDATA%\dsh-benchmark\multiturn_dataset.py` provides five commands:
+- `check` validates authoring parts offline, against a local chunk text dump.
+- `build` resolves `catalog#N` and `voice#N` to real PostgreSQL ids read-only, checks every quote
+  against the database text, and writes a new draft. It never replaces a version.
+- `validate` checks each chunk: it exists, belongs to its stated document, is in the current
+  active and approved version, is indexed by the verified run, can be retrieved by
+  retrieval_eval, and has its Qdrant provenance. It also checks every quote. It writes sanitized
+  evidence and review reports, a checksum file, and a private review sheet.
+- `decisions-template` writes an empty decisions file.
+- `record` records the human decisions.
+
+Nothing is approved automatically: validation is not approval, and only a named, confirmed person
+records decisions.
+
+### 15.4 Conversational behaviour (added in 0.2-draft)
+
+The same schema gains optional turn fields. Their defaults keep 0.1-draft valid and unchanged.
+
+| Field | Meaning |
+|---|---|
+| `user_intent` | `information_request` (default), `greeting`, `farewell`, `gratitude`, `small_talk`, `acknowledgement`, `deferral`, `out_of_scope_request`, `problem_description`, `recommendation_request` |
+| `recommendation` | Ground truth for a recommendation turn: `status` (`supported`, `insufficient_information`, `multiple_candidates`, `no_documented_service`, `unsupported_request`, `outcome_guarantee_requested`), `services` (names as the documents give them), `user_needs` (only what the user said), `rationale`, `clarify_when`, `do_not_recommend_when` |
+| `prohibited_behaviors` | What a correct response must not do: search for a greeting, re-introduce itself, promise to contact the user later, guarantee an outcome, diagnose, recommend without support, invent pricing or schedules, answer an out-of-scope request |
+
+**New turn behaviours:**
+- `social_reply`, `acknowledge` and `redirect` have answerability `not_applicable` and retrieval
+  `none`, and cite no evidence.
+- `ask_follow_up` (`not_applicable`) gathers the user's needs before anything is recommended. It
+  uses no retrieval, or reuses earlier evidence.
+- `recommend` is answerable. It needs a `supported` recommendation that names a documented
+  service, plus evidence.
+- `no_recommendation` is unanswerable or partial, with a non-supported status.
+- `clarify` with `multiple_candidates` covers two services that fit equally well.
+
+Each intent allows only its behaviours: a greeting may only be answered socially, and an
+out-of-scope request may only be redirected. Deferral turns and every recommendation turn must
+list prohibited behaviours.
+
+**New categories and their rules:**
+
+| Category | Needs |
+|---|---|
+| greeting | A greeting turn |
+| farewell | A farewell turn |
+| acknowledgement | An acknowledgement turn with context |
+| deferral | A deferral turn with context |
+| conversational_continuity | A short reply, and two or more context turns continuing the topic |
+| scope_detection | An out-of-scope turn, and an in-scope turn the documents answer (a false-refusal check) |
+| out_of_scope_redirection | A redirect turn |
+| problem_identification | Two or more problem descriptions, and a turn depending on two or more earlier turns |
+| service_recommendation | A recommend or no_recommendation turn with its ground truth |
+| clarification_before_recommendation | An ask_follow_up or clarify turn, then a recommendation turn that depends on it |
+
+**Documented service catalogue.** Recommendations are limited to what the approved documents name.
+The founder guide, section 7, lists:
+- Self-Paced Courses;
+- Hybrid Group Coaching;
+- Private 1:1 Individual and Couples Coaching;
+- Free Resources, including the Free Webinar.
+
+The guide also gives the coaches' specialties, the Hensley Change Model ("Signature Methodology"),
+and the comparison of coaching with therapy. The catalog adds program details: anonymity, the
+tools used, and the breakup course. The documents never use the name "Signature Coaching". They
+give no pricing, enrollment, schedules, eligibility, guarantees or crisis support; turns that ask
+for these expect `no_recommendation` or a decline. The guide's mention of a "Program Advisor
+mode" is not a verified capability, so it is never offered to a user.
+
+**Added metrics** (`multiturn_metrics.evaluate`, reported in their own sections):
+
+| Section | Metrics |
+|---|---|
+| `conversational` | Greeting response accuracy, farewell recognition, short-response interpretation, conversation closure, naturalness, repetition rate, appropriate clarification, unnecessary-retrieval rate (computed from `retrieval_called`), intent accuracy (computed from `predicted_intent`) |
+| `scope` | In-scope intent recognition and out-of-scope detection (computed); correct redirection, false refusal rate and unsupported service claim rate (judged) |
+| `recommendation` | Problem identification, user-intent understanding, service matching, evidence-supported recommendation rate, appropriate clarification, consistency across turns, and the critical `unsupported_coaching_recommendation_rate` |
+
+The critical rate is measured over every turn where a recommendation could be made. It has
+`target: 0.0` and a `meets_target` flag. The target describes the expected behaviour on this
+dataset; it is not a guarantee of real-world accuracy.
+
+**What the dataset does not do.** It labels the behaviour a structured conversation pipeline
+should show: social-intent detection, scope classification, context resolution, problem and
+service-intent identification, clarification, retrieval, evidence validation, recommendation and
+response generation. It does not implement that pipeline. The platform has no conversation module
+yet. Running these scenarios needs that pipeline, plus a human or validated grader for the judged
+metrics.

@@ -274,6 +274,114 @@ H-UN-007 is the single out-of-domain control (no note was added). Phase I has no
 3. Version `1.0` gets `validated_by`.
 4. Only then does Phase I run.
 
+## Multi-turn benchmark: dsh-multiturn-evaluation 0.1-draft (2026-12-25, DRAFT; not reviewed, not validated)
+
+A separate dataset family for conversational evaluation. It does not change the retrieval benchmark:
+the retrieval-eval 0.1-draft, 0.2-draft and 1.0 files are byte-identical to their recorded hashes.
+Format and rules: [STAGE_3_8_6_RETRIEVAL_EVALUATION.md](stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md) section 15.
+
+**Where things are.**
+- Private data stays outside Git, under `%LOCALAPPDATA%\dsh-benchmark\multiturn\`: `datasets/`, `review/` (private review sheet, `decisions/` template), `reports/`, `authoring/`, and an append-only `CHANGELOG.md`.
+- Script: `multiturn_dataset.py`, with the commands `check`, `build`, `validate`, `decisions-template` and `record`. It loads the Phase H script only at its verified hash. Its tests are in `multiturn_dataset_tests.py` (39/39 pass).
+
+| Item | Value |
+|---|---|
+| Dataset canonical SHA-256 | `81989811113c0372d5d38037450521fe70b84529436bac291d89e59acf52736d` |
+| Dataset file SHA-256 | `ff652d04571365e71a24b852772f44745a77fcb4e843f4503c02dd868aff675b` |
+| Conversations / turns | 200 / 1,303. Standard conversations have 4–8 turns; the 20 long ones have 12–15. |
+| Categories (all on target) | context_retention 25, entity_resolution 20, follow_up 25, refinement 20, user_correction 20, clarification 20, multi_document 20, topic_switch 15, unanswerable_follow_up 15, long_conversation 20 |
+| Turn behaviours | answer 1,154, answer_partial 49, decline 45, clarify 23, correct_premise 22, apply_correction 10 |
+| Retrieval behaviours | rewrite_and_retrieve 692, reuse_context 359, retrieve 248, none 4. 876 turns can be scored for retrieval. |
+| Context | 1,052 turns need earlier context. There are 385 entity references and 44 cross-document turns. |
+| Validation run | `20261225-124339-e60e66`. Structurally valid and evidence-grounded: 1,572 evidence references (168 distinct chunks), all valid; 2,601 quotes, all verbatim in the database chunk text; 0 warnings. |
+| Review state | 200 `draft` / `pending`; `validated_by` null. The benchmark loader `load_multiturn_dataset` refuses this version. |
+
+**How it was made.**
+- Five authoring passes worked from the read-only chunk text, over disjoint episode ranges. Part E is the cross-document part (voice guide with related episodes).
+- Each part passed the offline check. The combined check found one repeated opening message (MT-MD-505). Only that message and its query were reworded; the answer and evidence were unchanged.
+- The build and the validation read the local benchmark database and Qdrant read-only. The database and Qdrant snapshot is identical before and after.
+- A sample of 10 random turns was spot-checked: all were supported by their quotes.
+
+**Source conflicts kept as stated (for the reviewer and owner):**
+- The co-host's name: "Raina Butcher", "Raina Joy" and "Raina Joy Butcher".
+- Elizabeth Pomeroy's degree: "Asbury Theological Seminary" or "Asbury University".
+- The website: doctorsarahhensley.com or thelovedoc.com.
+- The company name.
+- Experience: "over 20 years" or "nearly two decades".
+- The FA vs DA episode: listed as Episode 9, "announced as Episode 8 in audio".
+- The spelling "Alan Gordon" / "Gordman".
+- Two accounts of the vestibular migraine recovery.
+- Two descriptions of being "triggered".
+
+Each conflicting turn has a `notes` line. The authors' other doubts are listed in the final report for this step. They cover inferred links (two people with the same first name), worked-out dates, and turns labelled partial rather than declined.
+
+**Limits.**
+- The platform has no conversation or history feature yet. `app/modules/conversation` is a placeholder, and the search API takes only `query` and `limit`.
+- Retrieval can therefore be scored per turn only from a standalone query: the reference rewrite, or a future system's own rewrite.
+- Generation and conversation measures need recorded judgements of a real system's answers.
+- The voice guide has three chunks, so the 20 multi-document conversations reuse them, each combining different facts.
+
+**Next.**
+1. A person reviews every conversation with the private review sheet. They fill in a copy of the decisions template and run `record`.
+2. Corrections are made in a new draft. A release (not yet implemented for this family) would follow the Phase H rules.
+3. Nothing is run against the live agents, and Phase I has not been started.
+
+### Version 0.2-draft: conversational behaviour (2026-12-25, DRAFT; not reviewed, not validated)
+
+0.2-draft adds conversational scenarios. 0.1-draft is not changed, because a written version is
+never replaced. The 200 conversations of 0.1-draft are carried into 0.2-draft byte-identical
+(checked by the build), and the history links to them by checksum. Schema and metrics:
+[STAGE_3_8_6_RETRIEVAL_EVALUATION.md](stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md) section 15.4.
+
+**Gap analysis.** 0.1-draft had no greeting, farewell, thanks, acknowledgement, deferral,
+out-of-scope or recommendation turns. Elliptical follow-ups were already well covered (78 messages
+of four words or fewer). Of the 180 conversations requested, 167 were added:
+
+| Category | Requested | Added | Reason for any reduction |
+|---|---|---|---|
+| greeting | 15 | 15 | |
+| farewell | 15 | 15 | |
+| acknowledgement | 15 | 15 | |
+| deferral | 10 | 10 | |
+| conversational_continuity | 20 | 12 | follow-ups are already covered in 0.1-draft |
+| scope_detection | 20 | 15 | the 45 unanswerable turns already cover "in domain but not in the documents" |
+| out_of_scope_redirection | 20 | 20 | |
+| problem_identification | 25 | 25 | |
+| service_recommendation | 25 | 25 | |
+| clarification_before_recommendation | 15 | 15 | |
+
+| Item | Value |
+|---|---|
+| Dataset canonical SHA-256 | `dd4a0dab6ffb4952599a83ed23dbd68dbbeaa9e09fc5dcef0c7bed3a98fde8d2` |
+| Dataset file SHA-256 | `5895fbe4eb958a9ef0c9bda326e8377b609d146414d1c0af01990c8eb0c19656` |
+| Conversations / turns | 367 / 2,035 (167 new conversations, 732 new turns) |
+| New turn behaviours | social_reply 172, acknowledge 67, ask_follow_up 65, redirect 43, recommend 39, no_recommendation 29 |
+| Recommendation ground truth (turns) | supported 42, insufficient_information 16, no_documented_service 11, multiple_candidates 10, unsupported_request 10, outcome_guarantee_requested 5 |
+| Turns with no retrieval | 352 |
+| Validation run | `20261225-131405-bf48e0`. Structurally valid and evidence-grounded: 2,019 references (168 distinct chunks), all valid; 3,360 quotes, all verbatim; 12 warnings, all conversations that open with the same plain greeting ("Hi", "Hello"). |
+| Review state | 367 `draft` / `pending`. Both drafts are refused by `load_multiturn_dataset`. |
+
+**How it was made.**
+- Four authoring passes used an added guide. It fixes the documented service catalogue: founder
+  guide section 7, the coaches' specialties and the program details in the catalog. Nothing
+  outside that catalogue may be recommended.
+- One repeated opening (MT-CC-712) was reworded.
+- The build and validation were read-only; the database and Qdrant snapshot is unchanged.
+- The dataset 1.0 files are untouched.
+- Copies of all dataset JSON files are kept in `%LOCALAPPDATA%\dsh-benchmark\dataset\`
+  (`sync_dataset_folder.py`).
+
+**Owner and reviewer points.**
+- The documents never say "Signature Coaching". It is mapped to the guide's "Signature
+  Methodology" (Hensley Change Model).
+- The documents give no pricing, enrollment, schedules, eligibility, guarantees or crisis support.
+- The guide's "Program Advisor mode" is not a verified capability.
+- The breakup course is "now live" only as of a March 2025 episode.
+- Service names vary between conversations ("Private 1:1 Individual and Couples Coaching" against
+  "Private 1:1 Couples Coaching").
+- Some recommendations rest on general passages and need a reviewer's judgement (e.g. MT-SR-910).
+- Crisis and safety scenarios were deliberately left out: they need an owner-approved safety policy.
+
 ## Phase I: retrieval benchmark
 
 **Runner:** the existing `scripts.evaluate_retrieval`, through the launcher's `evaluate` target. It goes through the production search and `assemble_context` path, refuses non-local databases, and snapshots the index before and after.
