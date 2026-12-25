@@ -278,6 +278,16 @@ question, answer, labels and evidence, with the decision, the reviewer, the time
 A manifest question whose status is not `draft` must carry `reviewed_by` and `reviewed_at`; a `draft` question must
 carry neither.
 
+**Carried reviews.** An unchanged question left `pending` in a later round keeps the review recorded on its base
+version, with the same reviewer and time; a changed question never keeps an old review.
+
+**Validated release.** `release_plan` checks that a version can be released unchanged as a validated version:
+no `correct` or `remove` decision is outstanding, and every question carries a human review, either accepted in the
+latest decisions or carried. The Phase H script's `release` command is run by the reviewer, with `--validated-by`
+repeating the reviewer name. It sets the dataset's `validated_by` ("<name> (<role>)") and `validated_at`, marks every
+question `approved`/`validated` with its reviewer and time, and checks that the runner's `load_dataset` accepts the
+result. The base version is kept.
+
 ## 5. Metric definitions
 
 `METRICS_VERSION = "1"`. A change to any definition below must bump it, because runs with

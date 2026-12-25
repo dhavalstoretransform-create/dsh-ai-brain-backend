@@ -190,6 +190,84 @@ The Asbury conflict (H-CD-001, H-PA-002) is recommended to be kept, with the ans
 
 The benchmark snapshot is identical to the post-build snapshot.
 
+### Version 0.2-draft (2026-12-25, DRAFT 0.2 READY FOR HUMAN REVIEW)
+
+**Decisions recorded** for 0.1-draft by the reviewer (Dhaval, technical validation, not owner), with identity confirmed through `record --reviewer`:
+- 43 accept, 12 correct, 0 remove, 0 pending;
+- decisions file canonical SHA-256 `55784ffa…50110`.
+
+The reviewer adopted Claude's recommendations in bulk, and every entry says so in its notes. Claude typed the decisions into the file at the reviewer's request; the reviewer supplied and confirmed the identity, and ran `record` themselves.
+
+**0.2-draft** was built from those decisions only. The build checked that the 43 accepted questions are unchanged, the 12 corrected ones changed, and nothing was added or removed. The 12 corrections:
+- quotes added for claims that had none (H-MP-001, -002, -003, -004, -005, H-FU-001a, -002b, -005b);
+- H-ST-003: catalog#79 added at grade 3;
+- H-CD-004: re-categorised to direct_fact (voice#3 alone answers it);
+- H-CD-003: rewritten narrower, with catalog#112 added;
+- H-AM-004: all seven dismissive-avoidant episodes listed and labelled.
+
+| Item | Value |
+|---|---|
+| Dataset canonical SHA-256 | `6a509a4b2ba8a91e5993d4db2b7fbdc60608a9c1aae023c5641634814b1c9408` |
+| Dataset file SHA-256 | `a3399cbcd976c2747c0d5f6a84ddbfb0a1842778030086c276268ce520d3cf41` |
+| Manifest canonical SHA-256 | `0e48ab876e610e0f769221801d2a61af15723c3b1e8403d7037317d373a3700d` |
+| Questions | 55: cross_document 3, direct_fact 10, all other counts as before; unanswerable 9 (16 %) |
+| Review state | 43 `reviewed` (reviewer and decision time recorded), 12 `draft` (corrected, awaiting re-review); 55 `pending` validation; `validated_by` null; 0 approved |
+| Validation run | `20261225-113131-0e648b`: structurally valid, evidence-grounded; 86 labels and 114 quotes verified; 0 warnings |
+
+**Other records:**
+- 0.1-draft is unchanged (file SHA-256 `90be5b5d…dd54d`).
+- A private change record lists, for each of the 12 questions: the original and new question, answer, labels and evidence, the reason, and the decision.
+- The benchmark snapshot is unchanged.
+
+**Corrections to the record:**
+- The changelog's automatic status line for 0.2-draft wrongly said every question was draft. A correction entry was appended, and the script now writes the real counts.
+- The adopted correction for H-AM-004 called catalog#43 an Episode 21 continuation. It is the Season 2 Episode 20 Q&A, where dismissive avoidants are a major theme. It is labelled grade 1 as decided, with an accurate note. Whether to list Episode 20 as an eighth episode is left to the re-review.
+
+### Release preparation for 1.0 (2026-12-25; waiting for the reviewer)
+
+**Prepared:**
+- **Carried reviews:** an unchanged question left pending keeps its recorded reviewer and time, so a new version cannot drop a human decision.
+- **`release` command:** run by the reviewer. It publishes a base version unchanged as `1.0`, setting `validated_by`, `validated_at`, and `approved`/`validated` on every question. It is refused if any question lacks a human review or a correction or removal is outstanding. The runner's `load_dataset` must accept the result.
+
+**Tests:**
+- library: 6 new tests (111 evaluation tests in total);
+- Phase H script: 83 of 83.
+
+**State:**
+- The reviewer's decisions on 0.2-draft (accept the 12 corrections) are written but **not yet recorded**: identity not yet confirmed.
+- A read-only simulation with confirmation shows the release would pass: 55 of 55 questions reviewed (43 carried from 0.1-draft, 12 accepted on 0.2-draft).
+- No 1.0 exists yet.
+
+### Version 1.0 released (2026-12-25, VALIDATED BY HUMAN REVIEW; technical validation, not owner)
+
+**How it was released.**
+- The reviewer recorded the 0.2-draft decisions: accept the 12 corrections; 43 pending, carried from 0.1-draft. Decisions file canonical SHA-256 `ccd7025b…4af3`.
+- The reviewer then ran `release 0.2-draft 1.0 --validated-by "Dhaval"`.
+- Claude did not run the release.
+
+| Item | Value |
+|---|---|
+| Dataset canonical SHA-256 | `30e615a278dfdb93367e340b6a251f110583b7a06167a811f8628c1f94d32805` |
+| Dataset file SHA-256 | `d617e6d969b7bf61a7fe04d5d882d95f2deb951106df5d15dcc217f9dcfa2c92` |
+| Manifest canonical SHA-256 | `05d813b85de7e1efb2333ca822d4c41ff27177836ec313889882a03afc5cfcf9` |
+| `validated_by` / `validated_at` | `Dhaval (technical validation, not owner)` / `2026-12-25T06:18:59+00:00` |
+| Questions | 55: direct_fact 10, specific_detail 10, multi_passage 6, cross_document 3, follow_up 5 (5 conversations), standalone 3, unanswerable 9 (16 %), partial 5, ambiguous 4 |
+| Review state | 55 `approved` / `validated`. Each question carries its reviewer and decision time: 43 from the 0.1-draft review (11:27 +05:30), 12 from the 0.2-draft review (11:35 +05:30). |
+| Validation run | `20261225-114908-9a5fef`: structurally valid, evidence-grounded; 86 labels and 114 quotes verified; 0 warnings |
+
+**Verified independently:**
+- The benchmark runner's own `load_dataset` accepts 1.0 and still refuses 0.1-draft and 0.2-draft.
+- Questions, labels and review content are identical to 0.2-draft. Only `dataset_version`, `description`, `validated_by` and `validated_at` differ.
+- The history links 0.1-draft → 0.2-draft → 1.0 by checksum.
+- The 0.1-draft and 0.2-draft files are unchanged.
+- The benchmark database and Qdrant snapshot are unchanged.
+
+**Validation scope.** The validation is a technical review against the two documents. It is not a content-owner sign-off. Two points are recorded for the owner:
+- the Asbury source conflict (H-CD-001), kept as stated in both documents;
+- whether the S2 E20 Q&A belongs in H-AM-004's episode list.
+
+H-UN-007 is the single out-of-domain control (no note was added). Phase I has not been run.
+
 **Next (unchanged):**
 1. A person reviews each question using the private review sheet and sets the statuses.
 2. Corrections become a new version (`0.2-draft`, and so on); earlier files are never replaced.

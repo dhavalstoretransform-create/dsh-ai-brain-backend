@@ -13,8 +13,13 @@ Rules that keep the decisions human and complete:
 * ``apply_decisions`` checks a candidate next version against the decisions: an accepted or pending
   question must be unchanged, a corrected one must have changed, a removed one must be gone, and no
   question may be added. It returns one change record per question for the changelog. A decision
-  never approves anything: accepted questions become ``reviewed``, everything else stays ``draft``
-  until a person reviews the new version.
+  never approves anything: accepted questions become ``reviewed``; a pending question that was
+  already ``reviewed`` in the base and is unchanged keeps that review (reviewer and time carried, so
+  a new version never drops a recorded human decision); everything else stays ``draft``;
+* ``release_plan`` checks that a version may be released as validated: no correction or removal is
+  outstanding and every question carries a human review (accepted now, or carried unchanged).
+  Approval itself (``approved``/``validated`` and the dataset's ``validated_by``) is set by the
+  release step that a person runs.
 
 Pure: no database, network or settings. Messages name a location, never query text.
 """
@@ -228,6 +233,16 @@ def _summary(dq: dict[str, Any], rq: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _carried(decision: Decision, changed: bool, base_review: dict[str, Any]) -> tuple[str, str] | None:
+    """The (reviewer, time) an unchanged, undecided question keeps from its base version, if reviewed."""
+    if decision is not Decision.PENDING or changed:
+        return None
+    if base_review.get("review_status") not in (ReviewStatus.REVIEWED, ReviewStatus.APPROVED):
+        return None
+    by, at = base_review.get("reviewed_by"), base_review.get("reviewed_at")
+    return (by, at) if by and at else None
+
+
 def apply_decisions(
     base_dataset: dict[str, Any],
     base_manifest: dict[str, Any],
@@ -269,12 +284,17 @@ def apply_decisions(
             nrq = candidate[1]
             if nrq.get("validation_status", "pending") != ValidationStatus.PENDING:
                 issues.append(Issue(qid, "a decision never validates: validation_status must stay 'pending'"))
-            want = ReviewStatus.REVIEWED if decision is Decision.ACCEPT else ReviewStatus.DRAFT
+            carried = _carried(decision, changed, brq)
+            want = ReviewStatus.REVIEWED if decision is Decision.ACCEPT or carried else ReviewStatus.DRAFT
             if nrq.get("review_status", "draft") != want:
                 issues.append(Issue(qid, f"review_status must be '{want}' after a '{decision}' decision"))
             if decision is Decision.ACCEPT and entry is not None and reviewer is not None:
                 if nrq.get("reviewed_by") != reviewer.name or nrq.get("reviewed_at") != entry.decided_at:
                     issues.append(Issue(qid, "reviewed_by and reviewed_at must come from the decision"))
+            if carried and (nrq.get("reviewed_by"), nrq.get("reviewed_at")) != carried:
+                issues.append(
+                    Issue(qid, "an unchanged reviewed question keeps its recorded reviewer and time")
+                )
 
         records.append(
             {
@@ -293,3 +313,41 @@ def apply_decisions(
         if qid not in base:
             issues.append(Issue(qid, "added without a decision: new questions need their own review"))
     return issues, records
+
+
+def release_plan(
+    base_dataset: dict[str, Any], base_manifest: dict[str, Any], decisions: LoadedDecisions
+) -> tuple[list[Issue], dict[str, tuple[str, str]]]:
+    """(issues, question id -> (reviewed_by, reviewed_at)) for releasing ``base`` unchanged as validated.
+
+    Every question must carry a human review: accepted in these decisions, or pending and already
+    reviewed in the base (carried). Corrections and removals must be made in a new draft first."""
+    issues: list[Issue] = []
+    if canonical_checksum(base_dataset) != decisions.decisions.dataset_checksum:
+        return [Issue("decisions", "do not belong to this base dataset version")], {}
+    reviewer = decisions.decisions.reviewer
+    if reviewer is None or not reviewer.identity_confirmed or reviewer_name_problem(reviewer.name):
+        issues.append(Issue("reviewer", "a release needs recorded decisions by a confirmed human reviewer"))
+    reviews = {r["id"]: r for r in base_manifest.get("questions", [])}
+    plan: dict[str, tuple[str, str]] = {}
+    unreviewed = 0
+    for q in base_dataset.get("questions", []):
+        qid = q["id"]
+        decision = decisions.decision_for(qid)
+        if decision in (Decision.CORRECT, Decision.REMOVE):
+            issues.append(
+                Issue(qid, f"decided '{decision}': make the change in a new draft before releasing")
+            )
+            continue
+        entry = decisions.by_question.get(qid)
+        if decision is Decision.ACCEPT and entry is not None and entry.decided_at and reviewer is not None:
+            plan[qid] = (reviewer.name, entry.decided_at)
+            continue
+        carried = _carried(decision, False, reviews.get(qid, {}))
+        if carried:
+            plan[qid] = carried
+        else:
+            unreviewed += 1
+    if unreviewed:
+        issues.append(Issue("questions", f"{unreviewed} question(s) have no human review yet"))
+    return issues, plan

@@ -14,6 +14,7 @@ from app.modules.evaluation.decisions import (
     decision_summary,
     load_decisions,
     parse_decisions,
+    release_plan,
     reviewer_name_problem,
     template,
 )
@@ -329,3 +330,81 @@ def test_decisions_for_another_base_are_refused() -> None:
     other["description"] = "another dataset"
     issues, records = apply_decisions(other, manifest, loaded, *next_version(other, manifest))
     assert records == [] and any("do not belong" in str(i) for i in issues)
+
+
+# --- carrying reviews forward and releasing -------------------------------------------------------
+
+EARLIER = "2026-12-25T11:29:00+05:30"
+
+
+def reviewed_base() -> tuple[dict[str, Any], dict[str, Any]]:
+    """A base version where q-direct was already reviewed in an earlier round."""
+    dataset = base_dataset()
+    manifest = base_manifest(dataset)
+    entry(manifest, "q-direct").update(
+        review_status="reviewed", reviewed_by="Pat Reviewer", reviewed_at=EARLIER
+    )
+    return dataset, manifest
+
+
+def test_an_unchanged_reviewed_question_keeps_its_review_when_pending() -> None:
+    dataset, manifest = reviewed_base()
+    loaded = parse_decisions(decisions_for(dataset), parse_draft_dataset(dataset))
+    new_d, new_m = next_version(dataset, manifest)
+    issues, _ = apply_decisions(dataset, manifest, loaded, new_d, new_m)
+    assert issues == []
+
+
+def test_a_carried_review_cannot_be_dropped_or_reattributed() -> None:
+    dataset, manifest = reviewed_base()
+    loaded = parse_decisions(decisions_for(dataset), parse_draft_dataset(dataset))
+    new_d, new_m = next_version(dataset, manifest)
+    entry(new_m, "q-direct").update(review_status="draft", reviewed_by=None, reviewed_at=None)
+    issues = [str(i) for i in apply_decisions(dataset, manifest, loaded, new_d, new_m)[0]]
+    assert any("review_status must be 'reviewed'" in p for p in issues)
+    new_d, new_m = next_version(dataset, manifest)
+    entry(new_m, "q-direct")["reviewed_by"] = "Someone Else"
+    issues = [str(i) for i in apply_decisions(dataset, manifest, loaded, new_d, new_m)[0]]
+    assert any("keeps its recorded reviewer and time" in p for p in issues)
+
+
+def test_a_changed_question_does_not_keep_an_old_review() -> None:
+    dataset, manifest = reviewed_base()
+    loaded = parse_decisions(decisions_for(dataset, correct("q-direct")), parse_draft_dataset(dataset))
+    new_d, new_m = next_version(dataset, manifest)
+    entry(new_m, "q-direct").update(
+        expected_answer="Corrected.", review_status="draft", reviewed_by=None, reviewed_at=None
+    )
+    issues, _ = apply_decisions(dataset, manifest, loaded, new_d, new_m)
+    assert issues == []
+
+
+def test_release_plan_needs_a_review_for_every_question() -> None:
+    dataset, manifest = reviewed_base()
+    others = [accept(q["id"]) for q in dataset["questions"] if q["id"] != "q-direct"]
+    loaded = parse_decisions(decisions_for(dataset, *others), parse_draft_dataset(dataset))
+    issues, plan = release_plan(dataset, manifest, loaded)
+    assert issues == [] and len(plan) == 8
+    assert plan["q-direct"] == ("Pat Reviewer", EARLIER) and plan["q-multi"] == (REVIEWER["name"], WHEN)
+    loaded = parse_decisions(decisions_for(dataset, *others[:-1]), parse_draft_dataset(dataset))
+    issues, _ = release_plan(dataset, manifest, loaded)
+    assert any("1 question(s) have no human review yet" in str(i) for i in issues)
+
+
+def test_release_plan_refuses_outstanding_corrections_and_removals() -> None:
+    dataset, manifest = reviewed_base()
+    loaded = parse_decisions(
+        decisions_for(dataset, correct("q-multi"), remove("q-amb")), parse_draft_dataset(dataset)
+    )
+    issues = [str(i) for i in release_plan(dataset, manifest, loaded)[0]]
+    assert any("q-multi" in p and "new draft" in p for p in issues)
+    assert any("q-amb" in p and "new draft" in p for p in issues)
+
+
+def test_release_plan_needs_a_confirmed_reviewer_and_the_right_base() -> None:
+    dataset, manifest = reviewed_base()
+    loaded = parse_decisions(decisions_for(dataset, reviewer=None), parse_draft_dataset(dataset))
+    assert any("confirmed human reviewer" in str(i) for i in release_plan(dataset, manifest, loaded)[0])
+    other = copy.deepcopy(dataset) | {"description": "another"}
+    loaded = parse_decisions(decisions_for(dataset, accept("q-multi")), parse_draft_dataset(dataset))
+    assert any("do not belong" in str(i) for i in release_plan(other, manifest, loaded)[0])
