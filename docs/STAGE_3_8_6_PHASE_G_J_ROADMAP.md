@@ -32,6 +32,77 @@ Reports contain question IDs, chunk IDs, scores and decisions, never query or ch
 
 Every test checks the same invariant: **a result is never returned unless PostgreSQL authorization accepts it.** The script fails if any returned chunk fails the independent re-check.
 
+### Smoke script (prepared 2026-12-24; run SUCCESS, see the execution record below)
+
+`%LOCALAPPDATA%\dsh-benchmark\phase_g_smoke.py` (SHA-256 prefix `be49e5221879531b`) loads the Phase F setup script as its library and refuses to run if that file's hash is not `a4dc645f10407bfd`. Tests: `phase_g_smoke_tests.py` (`60be706c1e22a783`), 152/152 pass, using a fake API and a fake database. Real `--preflight-only` against the benchmark database: PREFLIGHT_OK (`phase_g_smoke_20261224-200220-abdc4b`), with the database and Qdrant snapshot unchanged.
+
+| Case | Request | Gate (pass/fail) |
+|---|---|---|
+| no login | search without a token | 401, no retrieval event |
+| G1a, G1b, G2, G3, G4, G5, G6 | evaluator, `retrieval_eval` (G1b without `limit`: server default 5) | 200; every returned chunk re-checked independently; exactly one `ok` event whose chunk IDs equal the response |
+| G9 | evaluator, inactive seeded agent `owner` | 403, one `denied` event |
+| G9b | evaluator, unknown agent key | 403, one `denied` event without an agent |
+| input | empty query; `limit` 11; an unknown body field | 422 with one `invalid` event; 422 with one `invalid` event; 422 schema error with no event |
+| G7 | super-admin (no `member` role), `retrieval_eval` | 403, one `denied` event: no super-admin bypass |
+
+**Independent re-check of each returned chunk** (PostgreSQL and Qdrant, read-only):
+- the document is one of the 2 granted documents, with a live `retrieve`/`full` allow rule;
+- the chunk belongs to the document's current version; version active and approved; document and source active;
+- sensitivity within `internal`;
+- the chunk is a text chunk, indexed, in the verified indexing run of the registered collection;
+- SHA-256 of the returned text equals the stored `content_hash`;
+- the Qdrant payload names the same chunk, document, version, chunking run and embedding run;
+- ranks run 1..n, there are no duplicates, scores are finite and descending, and the count is within the limit.
+
+Also gates:
+- the after-snapshot: exactly 12 new retrieval events, plus login and logout rows; every pre-existing row unchanged (retrieval events included); Qdrant fingerprint unchanged;
+- process logs free of query text and secrets.
+
+**Not gates:** the relevance expectations. Claude read the chunks and drafted which ones should answer G1–G3 and G6. These are smoke expectations, not validated labels. The report shows them as observations ("met" or "not met", with ranks), never as benchmark results. G4 and G5 only record behaviour and scores; no threshold is invented.
+
+**Not run here:**
+- G8: the benchmark has no ungranted document, so default deny on real data cannot be shown. Every result is still re-checked against the granted set.
+- G10 and G11: they need a rule change or new ingestion.
+- G12: context assembly is a library step, exercised by the evaluation runner in Phase I and by the existing unit tests.
+
+Reports contain case IDs, chunk IDs, ranks, scores and verdicts: no query text, chunk text or emails.
+
+### Execution record (run `20261224-200319-8466ca`, SUCCESS; verified independently)
+
+Run by the operator at their own terminal: 20:03:19 to 20:04:28 local time (UTC+5:30), including the model load. Both services started through the launcher with downloads disabled. Both were stopped afterwards, and no launcher process was left running. Both process logs were clean: no query text and no secrets.
+
+**Gates:** all 14 checks passed.
+
+| Case | Status | Results | Expected chunk ranks (smoke expectation, not a benchmark result) | Top score |
+|---|---|---|---|---|
+| no login | 401 | - | - | - |
+| G1a | 200 | 5 | catalog#144: 1 (met) | 0.669 |
+| G1b (default limit) | 200 | 5 | catalog#101: 1 (met) | 0.633 |
+| G2 | 200 | 5 | catalog#7: 1, #8: 2, #9: 4 (met) | 0.760 |
+| G3 | 200 | 10 | voice#1: 1, catalog#112: 3; both documents returned (met) | 0.712 |
+| G4 (follow-up alone) | 200 | 5 | observation only | 0.411 |
+| G5 (unanswerable) | 200 | 5 | observation only | 0.390 |
+| G6 (partly covered) | 200 | 5 | catalog#101: 3 (met) | 0.613 |
+| G9 inactive `owner` | 403 | - | - | - |
+| G9b unknown agent | 403 | - | - | - |
+| empty query / limit 11 / unknown field | 422 / 422 / 422 | - | - | - |
+| G7 super-admin | 403 | - | - | - |
+
+**Independent read-only verification (SQL and snapshots):**
+- `knowledge_retrieval_events`: exactly 12 rows.
+  - 7 `ok` for the member evaluator on `retrieval_eval`, with the collection set; k 5 (10 for G3); candidates, authorized and returned counts consistent.
+  - 3 `denied`: the evaluator on `owner`, the evaluator on an unknown key (no agent), and the super-admin on `retrieval_eval`.
+  - 2 `invalid` for the evaluator. Every row has a query HMAC and a character count, never the text.
+- All 40 logged chunk IDs (32 distinct) are text chunks of the current version of a document granted to `retrieval_eval`.
+- `audit_logs` +4 (2 logins, 2 logouts); 0 unrevoked refresh tokens; `knowledge_audit_logs` unchanged at 48.
+- Agents: 6, of which 1 is active (`retrieval_eval`).
+- Snapshot of the database and Qdrant: the only changes are those three counts (`audit_logs`, `knowledge_retrieval_events`, `refresh_tokens`).
+
+**What this shows, and what it does not:**
+- Authorization holds on real data: the evaluator is served, the super-admin is refused (no bypass), inactive and unknown agents are refused, and every request is audited without query text.
+- Every candidate was authorized (`authorized_count` = `candidate_count`), because the collection holds only the two granted documents. The PostgreSQL filter that drops unauthorized candidates was therefore not exercised on real data. This is the same limitation as G8, and it remains covered by the integration tests.
+- The ranks and scores come from 7 questions that Claude drafted and nobody has validated. They are not retrieval-quality measurements. The scores of G4 and G5 (0.41 and 0.39) are lower than those of the answerable questions (0.61–0.76), but no threshold is derived from that. Thresholds are for Phase I, with the validated Phase H dataset.
+
 ## Phase H: real benchmark dataset
 
 **Format:** the existing `app/modules/evaluation/dataset.py` schema, with `"synthetic": false` and `"language": "en"`. A version string and a SHA-256 checksum of the canonical JSON are computed by the loader. For a non-synthetic dataset, `validated_by` is required.
