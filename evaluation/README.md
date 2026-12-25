@@ -2,12 +2,15 @@
 
 | Path | Contents | In Git |
 |---|---|---|
-| `datasets/` | Versioned benchmark datasets (JSON). `synthetic-fixture-v0.json` is a **synthetic** test fixture, not a benchmark. | yes |
+| `datasets/synthetic-fixture-v0.json` | A **synthetic** test fixture, not a benchmark. | yes |
+| `datasets/` (everything else) | Real benchmark datasets and review manifests (JSON). Kept here locally so the commands find them. | no (ignored) |
 | `runs/<run-id>/` | `report.json`, `summary.md` and, only with `--include-sensitive`, `details.private.json`. | no (ignored) |
 | `annotation/` | `*.candidates.private.json` files written by the `candidates` command for annotators (document content). | no (ignored) |
 
 Commands, the dataset format, annotation guidelines and metric definitions:
 [docs/stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md](../docs/stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md).
 
-Real (owner-validated) datasets may name internal documents in their questions: keep them in this
-folder only if the knowledge owner agrees that the questions can be committed.
+This repository is public. Real datasets and review manifests contain query text and quotes from
+internal documents, so they are never committed: `.gitignore` excludes everything in `datasets/`
+except the synthetic fixture. Do not override it with `git add -f`. Back real datasets up somewhere
+private.

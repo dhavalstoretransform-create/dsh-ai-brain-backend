@@ -36,3 +36,8 @@ Thumbs.db
 /evaluation/runs/
 /evaluation/annotation/
 *.private.json
+
+# Benchmark datasets: this repository is public. Only the synthetic fixture is committed; real
+# (owner-validated or draft) datasets and review manifests stay local and are never committed.
+/evaluation/datasets/*
+!/evaluation/datasets/synthetic-fixture-v0.json

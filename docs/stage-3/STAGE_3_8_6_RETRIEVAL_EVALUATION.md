@@ -54,7 +54,7 @@ regression.compare_reports (baseline vs current, optional project thresholds)
 | `app/modules/evaluation/report.py` | Per-question records, aggregates, Markdown, run files |
 | `app/modules/evaluation/regression.py` | Comparison, metric directions, thresholds |
 | `scripts/evaluate_retrieval.py` | Command line: `validate`, `run`, `compare`, `candidates` |
-| `evaluation/` | Datasets (committed); `runs/` and `annotation/` (ignored by Git) |
+| `evaluation/` | Synthetic fixture (committed); real datasets, `runs/` and `annotation/` (ignored by Git) |
 
 The library has no dependency on the API layer, so a future scheduled job can call it in the same
 way.
@@ -160,19 +160,21 @@ the real chunk records, never be invented. A suggested process:
    Add `relevant_documents` when a whole document is relevant beyond the chunks listed.
 5. **Have the owner review** the labels, then set `synthetic: false`, `validated_by` and
    `validated_at`.
-6. **Validate with `--check-db`**, then commit the dataset with a new `dataset_version`.
+6. **Validate with `--check-db`**, then save it with a new `dataset_version` in `evaluation/datasets/`
+   (ignored by Git) and back it up somewhere private.
 
 Re-chunking or re-versioning a document makes its labels stale. The label check detects this, and
 the questions concerned are excluded from scoring until they are relabelled.
 
-Questions can name internal topics. Commit a real dataset only if the knowledge owner agrees.
+Questions can name internal topics, and this repository is public: real datasets are never
+committed. `.gitignore` excludes everything in `evaluation/datasets/` except the synthetic fixture.
 
 ### 4.1 Review manifests (draft datasets under human review)
 
 A dataset holds only what the runner scores. While a real dataset is being built, a **review manifest** (a
 companion JSON file, `app/modules/evaluation/review.py`) holds what a reviewer needs to judge each question and
-that the runner ignores. Like the dataset, it may contain query text and quotes from documents: keep both files
-outside Git unless the knowledge owner agrees to commit them.
+that the runner ignores. Like the dataset, it may contain query text and quotes from documents: both files stay
+outside Git (save them in `evaluation/datasets/`, which Git ignores apart from the synthetic fixture).
 
 ```json
 {
