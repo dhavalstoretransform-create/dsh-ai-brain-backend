@@ -231,6 +231,53 @@ for review tools only. The runner keeps using `load_dataset`, which refuses a no
 `dataset_version` with a new manifest, and the old files stay. Serialisation is deterministic (sorted keys), and the
 checksum ignores formatting.
 
+### 4.2 Review decisions (human)
+
+A **decisions file** (`app/modules/evaluation/decisions.py`) records what a named person decided about
+each question of one dataset version. It is kept apart from the dataset and the manifest, which are never
+edited once written, and it is bound to the dataset's version and canonical checksum.
+
+```json
+{
+  "schema_version": "1",
+  "dataset_version": "0.1-draft",
+  "dataset_checksum": "<canonical SHA-256 of that dataset>",
+  "reviewer": {"name": "<the reviewer's name>", "role": "technical validation, not owner", "identity_confirmed": true},
+  "decisions": [
+    {"question_id": "H-ST-003", "decision": "correct", "decided_at": "2026-12-26T10:00:00+05:30",
+     "correction": "Add catalog#79 as grade 3 with a quote; it holds the full list.", "notes": null},
+    {"question_id": "H-DF-001", "decision": "accept", "decided_at": "2026-12-26T10:05:00+05:30"},
+    {"question_id": "H-DF-002", "decision": "pending"}
+  ]
+}
+```
+
+| Rule | Why |
+|---|---|
+| `decision` is `pending`, `accept`, `correct` or `remove`. A question with no entry is `pending`. | Silence is never approval. |
+| Any decision other than `pending` needs a `reviewer` with `identity_confirmed: true` and a `decided_at` with a UTC offset. | Every decision is attributable and dated. |
+| The reviewer name may not describe a model, assistant or automated system. | The system that generated the questions cannot review them. |
+| `correct` needs a `correction`; `remove` needs `notes` giving the reason; only `correct` may carry a `correction`. | Nothing changes or disappears without a stated reason. |
+
+**Recording.** The Phase H script stores a reviewer-filled file only when `--reviewer` repeats the name in the file
+exactly. It writes an immutable timestamped copy and appends the changelog; later recordings sit beside earlier ones.
+
+**Applying decisions.** The next version names its `base_version` and is built from the **latest** recorded decisions
+on that base. `apply_decisions` refuses the candidate unless:
+- every accepted question is unchanged, and is marked `reviewed` with `reviewed_by` and `reviewed_at` taken from
+  the decision;
+- every corrected question has changed, and is back to `draft` so the corrected text can be checked;
+- every removed question is gone;
+- every pending question is unchanged and still `draft`;
+- no question has been added.
+
+Nothing is ever `validated` by a decision. Once any version exists, a build without a base is refused, so a
+regeneration cannot drop recorded decisions. A private change record lists, for every question, the original and new
+question, answer, labels and evidence, with the decision, the reviewer, the time and the reason.
+
+A manifest question whose status is not `draft` must carry `reviewed_by` and `reviewed_at`; a `draft` question must
+carry neither.
+
 ## 5. Metric definitions
 
 `METRICS_VERSION = "1"`. A change to any definition below must bump it, because runs with

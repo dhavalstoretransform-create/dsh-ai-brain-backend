@@ -160,6 +160,36 @@ Both files and every report live outside the repository in `%LOCALAPPDATA%\dsh-b
 - **Labels are not exhaustive** for very common names or topics: Raina Butcher appears in about 70 chunks (H-CD-004), and dismissive avoidants in about 30 (H-AM-004).
 - **Coverage limitation:** the voice guide has only 3 chunks, which limits cross-document questions.
 
+### Human review (2026-12-25, HUMAN REVIEW IN PROGRESS; no decisions recorded yet)
+
+**Recording mechanism.** `app/modules/evaluation/decisions.py` adds human review decisions, one file per dataset version, outside Git; the format is in [STAGE_3_8_6_RETRIEVAL_EVALUATION.md §4.2](stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md). The Phase H script gains three things:
+- `decisions-template`: writes an empty decisions file;
+- `record --reviewer "<name>"`: the reviewer confirms their identity, and an immutable copy is kept;
+- builds bound to a base version: the build refuses any change, removal or addition that the latest recorded decisions do not cover, and writes a private change record.
+
+The manifest records `reviewed_by` and `reviewed_at`. Decisions never validate anything; approval remains a later, separate step (version `1.0`, with `validated_by`).
+
+**Review materials (private, in `phase_h\review\`):**
+- the review report: eight flagged-question analyses with verbatim source quotes, and Claude's recommendation for each of the 55 questions;
+- an empty decisions template.
+
+Claude generated the questions, so its recommendations are not decisions. **Human decisions recorded: 0.** 0.1-draft is unchanged (dataset file SHA-256 `90be5b5d…dd54d`).
+
+**Recommendations (not decisions):**
+- 42 accept;
+- 8 correct: answers that summarise more than their quotes cover (H-MP-001, -003, -004, -005), H-CD-003 (interpretive, to be rewritten narrower), H-CD-004 (the voice guide alone answers it), H-ST-003 (catalog#79 holds the full answer), H-AM-004 (answer misses 3 episodes);
+- 4 correct with quotes only;
+- 1 accept-or-remove (H-UN-007, an out-of-domain control).
+
+The Asbury conflict (H-CD-001, H-PA-002) is recommended to be kept, with the answer stating both names. It is not resolved with outside knowledge.
+
+**Tests:**
+- 30 new decision tests and 2 new manifest tests (one existing test also gained the reviewer fields the new rule requires);
+- the Phase H script's tests: 67 of 67;
+- full suite: 2124 passed, 3 skipped.
+
+The benchmark snapshot is identical to the post-build snapshot.
+
 **Next (unchanged):**
 1. A person reviews each question using the private review sheet and sets the statuses.
 2. Corrections become a new version (`0.2-draft`, and so on); earlier files are never replaced.

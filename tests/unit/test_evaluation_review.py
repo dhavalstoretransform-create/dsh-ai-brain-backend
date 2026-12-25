@@ -588,9 +588,36 @@ def test_approved_and_validated_go_together() -> None:
     entry(manifest, "q-direct").update(validation_status="validated")
     assert any("must be approved" in p for p in issues_of(manifest, data))
     manifest = base_manifest(data)
-    entry(manifest, "q-direct").update(review_status="approved", validation_status="validated")
+    entry(manifest, "q-direct").update(
+        review_status="approved",
+        validation_status="validated",
+        reviewed_by="Reviewer",
+        reviewed_at="2026-12-26T10:00:00+00:00",
+    )
     review = parse_review(manifest, parse_draft_dataset(data))
     assert review_summary(review.manifest)["approved"] == 1
+
+
+def test_a_status_other_than_draft_names_who_reviewed_it_and_when() -> None:
+    data = base_dataset()
+    manifest = base_manifest(data)
+    entry(manifest, "q-direct").update(review_status="reviewed")
+    assert any("needs reviewed_by and reviewed_at" in p for p in issues_of(manifest, data))
+    manifest = base_manifest(data)
+    entry(manifest, "q-direct").update(review_status="reviewed", reviewed_by="Reviewer")
+    assert any("needs reviewed_by and reviewed_at" in p for p in issues_of(manifest, data))
+    manifest = base_manifest(data)
+    entry(manifest, "q-direct").update(
+        review_status="reviewed", reviewed_by="Reviewer", reviewed_at="2026-12-26T10:00:00+00:00"
+    )
+    assert parse_review(manifest, parse_draft_dataset(data)).manifest.questions[0].reviewed_by == "Reviewer"
+
+
+def test_a_draft_question_has_no_reviewer() -> None:
+    data = base_dataset()
+    manifest = base_manifest(data)
+    entry(manifest, "q-direct").update(reviewed_by="Reviewer", reviewed_at="2026-12-26T10:00:00+00:00")
+    assert any("draft question has no reviewer" in p for p in issues_of(manifest, data))
 
 
 def test_an_unknown_status_is_refused() -> None:

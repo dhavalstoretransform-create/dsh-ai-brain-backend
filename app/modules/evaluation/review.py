@@ -129,6 +129,9 @@ class ReviewQuestion(_Strict):
     review_status: ReviewStatus = ReviewStatus.DRAFT
     validation_status: ValidationStatus = ValidationStatus.PENDING
     reviewer_notes: StrictStr | None = Field(default=None, max_length=2000)
+    # Who set a status other than draft, and when (from a recorded decisions file; see decisions.py).
+    reviewed_by: StrictStr | None = Field(default=None, max_length=200)
+    reviewed_at: StrictStr | None = Field(default=None, max_length=40)
 
 
 class SourceDocument(_Strict):
@@ -339,6 +342,13 @@ def _question_rules(
     ):
         issues.append(
             Issue(f"{where}.review_status", "the dataset has no validated_by: nothing can be approved")
+        )
+    if rq.review_status is ReviewStatus.DRAFT:
+        if rq.reviewed_by is not None or rq.reviewed_at is not None:
+            issues.append(Issue(f"{where}.reviewed_by", "a draft question has no reviewer yet"))
+    elif not (rq.reviewed_by or "").strip() or not (rq.reviewed_at or "").strip():
+        issues.append(
+            Issue(f"{where}.reviewed_by", "a status other than draft needs reviewed_by and reviewed_at")
         )
     return issues
 
