@@ -48,6 +48,53 @@ Every test checks the same invariant: **a result is never returned unless Postgr
 
 The voice guide has only 3 chunks, so multi-document and voice-guide questions will be few; this is recorded as a dataset limitation.
 
+### Execution record (2026-12-25, DRAFT DATASET GENERATED; not reviewed, not validated)
+
+**What was built.** Two files describe one dataset version:
+- the runner dataset (schema `"1"`, unchanged), and
+- a review manifest that holds what the runner does not score: fine category, answerability, expected answer, verbatim evidence quotes, partial and ambiguity details, conversation turns, and review and validation status. The format is in [STAGE_3_8_6_RETRIEVAL_EVALUATION.md §4.1](stage-3/STAGE_3_8_6_RETRIEVAL_EVALUATION.md); the rules are in `app/modules/evaluation/review.py`.
+
+Both files and every report live outside the repository in `%LOCALAPPDATA%\dsh-benchmark\phase_h\`, because they contain query text and quotes.
+
+| Item | Value |
+|---|---|
+| Dataset version | `0.1-draft`, `synthetic: false`, `validated_by: null` |
+| Dataset canonical SHA-256 | `60b8fbe52eb350ce69c26c2b7c0258f8de9195c898b7d4e929b509074f82bda8` |
+| Dataset file SHA-256 | `90be5b5d9b2a73f824f84fb82e5161e6536fcb6bddbe1d69d9894806aa2dd54d` |
+| Manifest canonical SHA-256 | `31f0bb256eb7deb0e0d4e5bb5859d98745907e79eb1c960209c2a1f13447d355` |
+| Questions | 55: direct_fact 9, specific_detail 10, multi_passage 6, cross_document 4, follow_up 5 (5 two-turn conversations), standalone controls 3, unanswerable 9 (16 %), partial 5, ambiguous 4 |
+| Labels and quotes | 77 chunk labels (all real database IDs), 83 evidence quotes (all verbatim) |
+| Review state | 55 `draft` / 55 `pending`. Nothing reviewed, nothing approved. |
+| Validation run | `20261225-103755-c66e9f`: structurally valid, evidence-grounded, 0 source problems, 1 warning |
+
+**How the questions were written.**
+- Claude read the current chunk text read-only from the local benchmark database.
+- Each answerable question's expected answer is written only from quoted passages of the two active documents.
+- No retrieval or search request was made in Phase H. The planned `evaluate -- candidates` step was deliberately not used, so search results could not shape the questions or labels.
+- Unanswerable questions have no supporting chunks. Absence was checked by keyword search over the full text: no prices, phone numbers, refunds, durations, dissertation, or Season 2 Episode 60.
+
+**Checks (read-only).**
+- Every label resolves to a chunk of the stated document, in the current active, approved version.
+- Every labelled chunk is indexed in the verified indexing run, has a matching Qdrant point (provenance checked), and falls under a live `retrieve` rule of `retrieval_eval`.
+- The runner's `load_dataset` still refuses the draft (`validated_by` required), so no metrics can be computed from it.
+- Tests:
+  - new and existing evaluation tests: 73 passed, through the isolated runner;
+  - full suite: 2092 passed, 3 skipped (the platform and model-download skips already known);
+  - the Phase H script's own tests: 45 of 45.
+- The benchmark snapshot matches the Phase G baseline on every line but one. Postgres's database-wide write counters (`tup`) read 0/0/0: they reset when Docker Desktop restarted, and none have been recorded since.
+
+**Findings for the reviewer.**
+- **H-ST-003:** the quoted sentence also appears in catalog#79 (chunk overlap). That chunk is unlabelled; decide whether to add it.
+- **H-CD-001 / H-PA-002, a real source conflict:** the voice guide says Elizabeth Pomeroy's master's degree is from Asbury Theological Seminary; the S2 E8 show notes say Asbury University.
+- **Labels are not exhaustive** for very common names or topics: Raina Butcher appears in about 70 chunks (H-CD-004), and dismissive avoidants in about 30 (H-AM-004).
+- **Coverage limitation:** the voice guide has only 3 chunks, which limits cross-document questions.
+
+**Next (unchanged):**
+1. A person reviews each question using the private review sheet and sets the statuses.
+2. Corrections become a new version (`0.2-draft`, and so on); earlier files are never replaced.
+3. Version `1.0` gets `validated_by`.
+4. Only then does Phase I run.
+
 ## Phase I: retrieval benchmark
 
 **Runner:** the existing `scripts.evaluate_retrieval`, through the launcher's `evaluate` target. It goes through the production search and `assemble_context` path, refuses non-local databases, and snapshots the index before and after.

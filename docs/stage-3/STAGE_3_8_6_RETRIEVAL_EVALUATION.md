@@ -167,6 +167,70 @@ the questions concerned are excluded from scoring until they are relabelled.
 
 Questions can name internal topics. Commit a real dataset only if the knowledge owner agrees.
 
+### 4.1 Review manifests (draft datasets under human review)
+
+A dataset holds only what the runner scores. While a real dataset is being built, a **review manifest** (a
+companion JSON file, `app/modules/evaluation/review.py`) holds what a reviewer needs to judge each question and
+that the runner ignores. Like the dataset, it may contain query text and quotes from documents: keep both files
+outside Git unless the knowledge owner agrees to commit them.
+
+```json
+{
+  "schema_version": "1",
+  "dataset_version": "0.1-draft",
+  "dataset_checksum": "<canonical SHA-256 of the dataset this manifest describes>",
+  "created_at": "2026-12-25T10:00:00+00:00",
+  "description": "...",
+  "sources": [{"document_id": "…uuid…", "version_id": "…uuid…", "slug": "podcast-episodes-catalog"}],
+  "questions": [
+    {
+      "id": "H-FU-001b",
+      "review_category": "follow_up",
+      "answerability": "answerable",
+      "expected_answer": "Written from the quotes below, nothing else.",
+      "evidence": [{"chunk_id": "…uuid…", "document_id": "…uuid…", "quote": "verbatim text of the chunk"}],
+      "conversation": {"id": "conv-1", "turn": 2, "depends_on": "H-FU-001a",
+                       "standalone_rewrite": "The question as it reads without the conversation."},
+      "review_status": "draft",
+      "validation_status": "pending"
+    }
+  ],
+  "history": [{"dataset_version": "0.1-draft", "date": "2026-12-25", "summary": "First draft."}]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `dataset_version`, `dataset_checksum` | Must equal the dataset's version and canonical checksum. Any change to a query, label or grade makes the manifest stale, so it is refused. |
+| `review_category` | `direct_fact`, `multi_passage`, `cross_document`, `specific_detail`, `follow_up`, `standalone` (reads like a follow-up but is complete), `unanswerable`, `partial`, `ambiguous` |
+| `answerability` | `unanswerable`, `partial` and `ambiguous` exactly for those categories; `answerable` otherwise. `unanswerable` exactly when the dataset says `answerable: false`. |
+| `expected_answer` | Required unless unanswerable (then `null`) |
+| `evidence` | Unanswerable: none. Otherwise at least one quote. Each quote cites a chunk the dataset grades 1 to 3, under the same document. Every chunk graded 2 or 3 is quoted. `multi_passage` needs 2+ chunks; `cross_document` needs 2 documents and dataset category `multi_document`. |
+| `supported_parts`, `unsupported_parts`, `unavailable_reason` | Partial: both lists and the reason are required. Unanswerable: the reason is required. Other categories: none of these. |
+| `ambiguity` | Ambiguous only: 2+ `interpretations` and the `clarification` needed |
+| `conversation` | A follow-up is turn 2 or later. It `depends_on` the previous turn of the same conversation and gives a `standalone_rewrite`. A first turn depends on nothing. Turns run 1..n (n ≥ 2) without gaps. Only follow-ups have later turns. |
+| `review_status` | `draft`, `reviewed`, `needs_correction`, `approved`, `rejected` (set by a person) |
+| `validation_status` | `pending`, `validated`, `rejected`. `approved` and `validated` go together. Nothing can be approved while the dataset has no `validated_by`. |
+| `history` | One entry per version, the last being the current one. A new version may name the `previous_dataset_checksum`. |
+
+Questions that are equal after removing case, punctuation and spacing are refused. Near-duplicates (85 % or more
+word overlap) are warnings.
+
+**Four separate states.** *Structurally valid* means these rules and the dataset rules hold. *Evidence-grounded*
+means every labelled chunk exists, belongs to its stated document, is in the current active and approved version,
+is indexed in the verified run, and is retrievable by the agent, and every quote occurs verbatim in its chunk
+(checked against the database, read-only). *Semantically reviewed* means a person has looked at it
+(`review_status` is no longer `draft`). *Approved* means `approved` and `validated`, in a dataset with
+`validated_by`. Automated checks never move a question past the second state.
+
+**Drafts cannot be scored.** `load_draft_dataset` reads a dataset that has every property except `validated_by`,
+for review tools only. The runner keeps using `load_dataset`, which refuses a non-synthetic dataset without
+`validated_by`. Metrics therefore cannot be computed on an unreviewed draft by accident.
+
+**Versions.** `write_new_version` creates a file only if it does not exist. A correction is a new
+`dataset_version` with a new manifest, and the old files stay. Serialisation is deterministic (sorted keys), and the
+checksum ignores formatting.
+
 ## 5. Metric definitions
 
 `METRICS_VERSION = "1"`. A change to any definition below must bump it, because runs with
