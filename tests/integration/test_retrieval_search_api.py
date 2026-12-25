@@ -543,6 +543,36 @@ def test_no_matches_is_an_empty_audited_answer(ctx: Ctx) -> None:
     assert event["query_hmac"] == expected_hmac(NORMALIZED)
 
 
+def test_each_user_is_limited_to_a_number_of_searches_per_minute(
+    make_api: Callable[..., ApiHelper],
+) -> None:
+    ctx = make_ctx(make_api, RETRIEVAL_USER_REQUESTS_PER_MINUTE=2)
+    ok(ctx.search())
+    error(ctx.search(query=""), 422)  # refused requests still count: each one cost a database round trip
+    refused = ctx.search()
+    error(refused, 429, "rate_limited")
+    assert refused.headers["Retry-After"] == "60"
+    error(ctx.search(), 429, "rate_limited")  # retrying does not reach the index either
+    assert len(ctx.service.queries) == 1
+
+    events = ctx.events()
+    assert [e["outcome"] for e in events][-2:] == ["rate_limited", "rate_limited"]
+    limited = events[-1]
+    assert (limited["agent_id"], limited["returned_count"]) == (None, 0)
+
+    # Another user is not affected, and rate-limited rows do not extend the first user's lockout.
+    email = f"coach-{uuid.uuid4().hex[:6]}@example.com"
+    ctx.api.create_user(email, roles=["coach"])
+    ctx.tokens["coach"] = ctx.api.login_token(email)
+    ok(ctx.search())
+
+
+def test_a_limit_of_zero_turns_the_user_limit_off(make_api: Callable[..., ApiHelper]) -> None:
+    ctx = make_ctx(make_api, RETRIEVAL_USER_REQUESTS_PER_MINUTE=0)
+    for _ in range(3):
+        ok(ctx.search())
+
+
 def test_the_default_limit_and_bounded_overfetching(make_api: Callable[..., ApiHelper]) -> None:
     ctx = make_ctx(
         make_api, RETRIEVAL_MAX_LIMIT=10, RETRIEVAL_CANDIDATE_MULTIPLIER=20, RETRIEVAL_MAX_CANDIDATES=25

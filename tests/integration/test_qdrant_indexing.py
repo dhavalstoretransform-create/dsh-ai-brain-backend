@@ -783,6 +783,28 @@ async def test_a_missing_collection_is_reported_and_recreated_by_repair(env: Env
     )
 
 
+async def test_deletion_rechecks_live_runs_after_a_stale_comparison(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comparison is a snapshot: a run that started after it must never lose its points."""
+    _, _, erun_id, run = await env.indexed()
+    row = await env.collection(run)
+    expected = await env.expected_ids(erun_id, row.space_key)
+    stranger = str(uuid.uuid4())
+    await env.client.upsert(
+        row.name, [qm.PointStruct(id=stranger, vector=[1.0] + [0.0] * (DIMS - 1), payload={})], wait=True
+    )
+
+    async def before_the_run_existed(self: Any, session: Any, collection: Any) -> dict:
+        return {}  # as if the comparison ran before the verified run was created
+
+    monkeypatch.setattr(ReconcileWorker, "_expected", before_the_run_existed)
+    report = await env.reconcile(row.id, delete_unexpected=True)
+    assert report["unexpected"] == len(expected) + 1
+    assert report["deleted"] == 1 and report["kept_live"] == len(expected)
+    assert set(await env.points(row.name)) == expected
+
+
 async def test_reconciliation_never_deletes_points_of_superseded_runs(env: Env) -> None:
     version_id, _, old_erun, old_run = await env.indexed()
     new_erun = await env.embed(await env.chunk_version(version_id, OTHER))

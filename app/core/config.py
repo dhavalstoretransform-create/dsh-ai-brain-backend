@@ -44,7 +44,9 @@ class Settings(BaseSettings):
     # --- Application ---------------------------------------------------------
     APP_NAME: str = "DSH AI Brain"
     APP_VERSION: str = "1.0.0"
-    APP_ENV: Environment = Environment.DEVELOPMENT
+    # Required, no default: a deployment that forgets it must not silently run with development
+    # relaxations (served /docs, wildcard CORS, fake embedder). Startup fails instead.
+    APP_ENV: Environment
     APP_DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
     LOG_LEVEL: str = "INFO"
@@ -114,6 +116,9 @@ class Settings(BaseSettings):
     STORAGE_LOCAL_ROOT: str = "storage"
     # Knowledge document uploads (Stage 3.3). Streamed to a private temp file, never held in memory.
     UPLOAD_MAX_BYTES: int = Field(default=25 * 1024 * 1024, ge=1024, le=512 * 1024 * 1024)
+    # Every other request body (JSON, forms), including unauthenticated ones such as login. The upload
+    # route is exempt: it streams to disk and enforces UPLOAD_MAX_BYTES itself.
+    REQUEST_BODY_MAX_BYTES: int = Field(default=1024 * 1024, ge=1024, le=64 * 1024 * 1024)
 
     # --- Website crawler worker (Stage 3.4, ``python -m app.workers.crawler``) --
     # Lease a worker holds on a running job; extended at every page. A crashed worker's job is
@@ -195,6 +200,9 @@ class Settings(BaseSettings):
     # RETRIEVAL_MAX_CANDIDATES), because PostgreSQL may reject some of them. Never more than once.
     RETRIEVAL_CANDIDATE_MULTIPLIER: int = Field(default=4, ge=1, le=20)
     RETRIEVAL_MAX_CANDIDATES: int = Field(default=80, ge=1, le=500)
+    # Searches one user may start per minute, across all API processes (counted from the audit rows);
+    # 0 turns the limit off. Over it: 429 with Retry-After, audited as rate_limited.
+    RETRIEVAL_USER_REQUESTS_PER_MINUTE: int = Field(default=30, ge=0, le=10_000)
     RETRIEVAL_QDRANT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)  # one search request
     # The search is narrowed to the sources and documents the agent has live content rules for,
     # unless there are more ids than this (0: never narrow). Narrowing is not authorisation.
@@ -261,6 +269,11 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, ge=1, le=30)
     # Absolute cap on a login session, however often it is refreshed.
     SESSION_MAX_LIFETIME_DAYS: int = Field(default=30, ge=1, le=90)
+    # Two tabs refreshing at once send the same token; the slower one finds it already rotated. A
+    # token rotated this many seconds ago or less is accepted once more instead of ending the session
+    # as stolen, but only while its replacement is the session's one live token. Off (0) by default:
+    # turning it on means a copied token replayed within the window is not detected as theft.
+    REFRESH_REUSE_GRACE_SECONDS: int = Field(default=0, ge=0, le=60)
     PASSWORD_MIN_LENGTH: int = Field(default=12, ge=8, le=64)
 
     # --- Refresh cookie ------------------------------------------------------

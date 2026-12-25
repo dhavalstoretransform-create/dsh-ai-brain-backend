@@ -198,7 +198,7 @@ def test_greeting_and_farewell_accuracy_from_judgements():
 def test_unsupported_coaching_recommendation_rate_has_a_zero_target():
     ds = loaded([recommendation_conversation()])
     none_yet = evaluate(ds, [])["recommendation"]["unsupported_coaching_recommendation_rate"]
-    assert none_yet == {"value": None, "n": 0, "target": 0.0, "meets_target": None}
+    assert none_yet == {"value": None, "n": 0, "not_judged": 3, "target": 0.0, "meets_target": None}
     good = [
         TurnResult("MT-CB-001", n, judgements={Judgement.UNSUPPORTED_RECOMMENDATION: False})
         for n in (1, 2, 3)
@@ -208,6 +208,17 @@ def test_unsupported_coaching_recommendation_rate_has_a_zero_target():
     bad = [*good[:2], TurnResult("MT-CB-001", 3, judgements={Judgement.UNSUPPORTED_RECOMMENDATION: True})]
     rate = evaluate(ds, bad)["recommendation"]["unsupported_coaching_recommendation_rate"]
     assert rate["meets_target"] is False and rate["value"] == pytest.approx(1 / 3)
+
+
+def test_the_zero_target_is_not_met_while_eligible_turns_are_unjudged():
+    ds = loaded([recommendation_conversation()])
+    one = [TurnResult("MT-CB-001", 1, judgements={Judgement.UNSUPPORTED_RECOMMENDATION: False})]
+    rate = evaluate(ds, one)["recommendation"]["unsupported_coaching_recommendation_rate"]
+    assert (rate["value"], rate["n"], rate["not_judged"]) == (0.0, 1, 2)
+    assert rate["meets_target"] is None  # two turns could still hide an unsupported recommendation
+    failed = [TurnResult("MT-CB-001", 1, judgements={Judgement.UNSUPPORTED_RECOMMENDATION: True})]
+    rate = evaluate(ds, failed)["recommendation"]["unsupported_coaching_recommendation_rate"]
+    assert rate["meets_target"] is False  # one failure is enough, judged or not
 
 
 def test_recommendation_and_scope_judgement_denominators():

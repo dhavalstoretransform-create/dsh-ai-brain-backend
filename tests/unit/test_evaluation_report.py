@@ -336,6 +336,17 @@ def test_runs_with_different_settings_are_marked_not_comparable(change: dict[str
     assert "Not comparable" in render_comparison_markdown(comparison)
 
 
+@pytest.mark.parametrize("which", ["baseline", "current"])
+def test_a_synthetic_run_is_never_comparable(which: str) -> None:
+    synthetic = report("run-2", synthetic=True)
+    pair = (synthetic, report()) if which == "baseline" else (report(), synthetic)
+    comparison = compare_reports(*pair, {"answerable.mrr": {"max_decrease": 0.0}})
+    assert not comparison["comparable"]
+    assert f"the {which} run used a synthetic (or unmarked) dataset" in comparison["differences"]
+    (check,) = comparison["thresholds"]
+    assert check["result"] == "not applied (no comparable baseline)"
+
+
 def test_thresholds_on_values_and_on_changes() -> None:
     base = report()
     rules = {

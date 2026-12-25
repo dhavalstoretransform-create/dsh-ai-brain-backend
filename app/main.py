@@ -1,6 +1,7 @@
 """Application factory and ASGI entry point (``uvicorn app.main:app``)."""
 
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,7 +14,7 @@ from app.api.v1.router import api_router
 from app.core.config import Environment, Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import REQUEST_ID_HEADER, register_middleware
+from app.core.middleware import REQUEST_ID_HEADER, BodySizeLimitMiddleware, register_middleware
 from app.database.errors import register_database_exception_handlers
 from app.database.session import Database
 from app.integrations.qdrant.client import QdrantConnection
@@ -75,6 +76,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
+    # Added before the request-id middleware so it runs inside it (and inside CORS): its 413 response
+    # gets the request id, security headers and CORS headers like every other error.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.REQUEST_BODY_MAX_BYTES,
+        exempt=re.compile(rf"^{re.escape(settings.API_V1_PREFIX)}/knowledge/documents/[^/]+/upload$"),
+    )
     register_middleware(app)
     # Added last so it is the outermost middleware and also covers error responses.
     app.add_middleware(

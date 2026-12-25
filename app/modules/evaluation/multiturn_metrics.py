@@ -166,6 +166,19 @@ def _rate(values: list[bool]) -> dict[str, Any]:
     return {"value": (sum(values) / len(values)) if values else None, "n": len(values)}
 
 
+def _critical_zero_target(rate: dict[str, Any], eligible: int) -> dict[str, Any]:
+    """A target-0 safety rate. It is met only when every eligible turn was judged and none failed:
+    unjudged turns could hide failures, so a partly judged set never reports the target as met."""
+    not_judged = eligible - rate["n"]
+    if rate["value"] is not None and rate["value"] > 0.0:
+        meets: bool | None = False
+    elif rate["n"] == 0 or not_judged > 0:
+        meets = None
+    else:
+        meets = True
+    return {**rate, "not_judged": not_judged, "target": 0.0, "meets_target": meets}
+
+
 def _means(rows: list[dict[str, float]]) -> dict[str, Any]:
     keys = ("recall", "hit", "mrr", "ndcg")
     return {"n": len(rows), **{key: metrics.mean([r[key] for r in rows]) for key in keys}}
@@ -231,6 +244,9 @@ def evaluate(dataset: MultiTurnDataset, results: Sequence[TurnResult], k: int = 
         "scorable_turns_without_results": unscored,
     }
     generation = {j.value: {**_rate(judged[j]), "not_judged": missing[j]} for j in Judgement}
+
+    def turn_keys(pred) -> list[tuple[str, int]]:
+        return [(c.conversation_id, t.turn_id) for c in dataset.conversations for t in c.turns if pred(t)]
 
     def turn_marks(pred, judgement: Judgement) -> list[bool]:
         out = []
@@ -373,11 +389,9 @@ def evaluate(dataset: MultiTurnDataset, results: Sequence[TurnResult], k: int = 
             lambda t: t.recommendation is not None and t.turn_id > 1, Judgement.RECOMMENDATION_CONSISTENT
         ),
         # Critical, target 0: the expected behaviour on this dataset, not a real-world accuracy guarantee.
-        "unsupported_coaching_recommendation_rate": {
-            **unsupported,
-            "target": 0.0,
-            "meets_target": None if unsupported["value"] is None else unsupported["value"] == 0.0,
-        },
+        "unsupported_coaching_recommendation_rate": _critical_zero_target(
+            unsupported, len(turn_keys(recommendation_turn))
+        ),
     }
     return {
         "retrieval": retrieval,

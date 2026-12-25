@@ -41,7 +41,7 @@ CRAWL_TABLES = {
 }
 EXTRACTION_TABLES = {"knowledge_extractions"}
 LATER_TABLES = CRAWL_TABLES | EXTRACTION_TABLES
-HEAD = "0009_agent_authorization"
+HEAD = "0010_audit_logs_append_only"
 CRAWL = "0005_website_crawling"
 SEED = "0004_kms_seed"
 
@@ -606,3 +606,76 @@ def test_0009_downgrade_refuses_while_data_exists(clean_head: Settings) -> None:
         assert _query(s, "SELECT count(*) FROM knowledge_retrieval_events") == [(1,)]
     finally:
         _query(s, f"TRUNCATE {KMS_TABLES} CASCADE")
+
+
+# --- 0010 security audit log append-only ---------------------------------------------------------
+
+AUTHORIZATION = "0009_agent_authorization"
+
+
+def _user(settings: Settings, label: str) -> str:
+    user = str(uuid.uuid4())
+    _query(
+        settings,
+        "INSERT INTO users (id, email, password_hash, first_name, last_name) "
+        "VALUES (:id, :email, 'x', 'A', 'B')",
+        id=user,
+        email=f"{label}-{user[:8]}@example.com",
+    )
+    return user
+
+
+def _audit_row(settings: Settings, actor: str, target: str) -> str:
+    row = str(uuid.uuid4())
+    _query(
+        settings,
+        "INSERT INTO audit_logs (id, event_type, actor_user_id, target_user_id) "
+        "VALUES (:id, 'user.updated', :actor, :target)",
+        id=row,
+        actor=actor,
+        target=target,
+    )
+    return row
+
+
+def test_0010_audit_logs_are_append_only_except_user_deletion(clean_head: Settings) -> None:
+    s = clean_head
+    actor, target = _user(s, "actor"), _user(s, "target")
+    try:
+        row = _audit_row(s, actor, target)
+        mine = "WHERE id = :row"
+        for statement in (
+            f"UPDATE audit_logs SET event_type = 'user.erased' {mine}",
+            f"UPDATE audit_logs SET details = '{{\"rewritten\": true}}'::jsonb {mine}",
+            f"UPDATE audit_logs SET actor_user_id = NULL {mine}",  # the user still exists: no anonymisation
+            f"UPDATE audit_logs SET target_user_id = :other {mine}",
+            f"DELETE FROM audit_logs {mine}",
+        ):
+            with pytest.raises(Exception, match="append-only"):
+                _query(s, statement, row=row, **({"other": actor} if ":other" in statement else {}))
+        _query(s, "DELETE FROM users WHERE id = :id", id=actor)
+        read = f"SELECT actor_user_id, target_user_id::text, event_type FROM audit_logs {mine}"
+        assert _query(s, read, row=row) == [(None, target, "user.updated")]
+        _query(s, "DELETE FROM users WHERE id = :id", id=target)
+        assert _query(s, read, row=row) == [(None, None, "user.updated")]
+    finally:
+        _query(s, "TRUNCATE audit_logs")
+        _query(s, "DELETE FROM users WHERE id IN (:a, :b)", a=actor, b=target)
+
+
+def test_0010_downgrade_removes_only_the_guard(clean_head: Settings) -> None:
+    s = clean_head
+    actor = _user(s, "actor")
+    try:
+        row = _audit_row(s, actor, actor)
+        command.downgrade(_config(), AUTHORIZATION)
+        assert _revision(s) == AUTHORIZATION
+        _query(s, "UPDATE audit_logs SET event_type = 'user.erased' WHERE id = :row", row=row)  # unguarded
+        assert _query(s, "SELECT event_type FROM audit_logs WHERE id = :row", row=row) == [("user.erased",)]
+        command.upgrade(_config(), "head")
+        with pytest.raises(Exception, match="append-only"):
+            _query(s, "DELETE FROM audit_logs WHERE id = :row", row=row)
+    finally:
+        command.upgrade(_config(), "head")
+        _query(s, "TRUNCATE audit_logs")
+        _query(s, "DELETE FROM users WHERE id = :id", id=actor)

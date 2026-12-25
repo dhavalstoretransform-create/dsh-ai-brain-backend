@@ -117,6 +117,9 @@ def comparability(baseline: dict[str, Any], current: dict[str, Any]) -> list[str
     for name, report in (("baseline", baseline), ("current", current)):
         if not _get(report, "consistency.index_unchanged"):
             differences.append(f"the index changed during the {name} run")
+        # Fixture labels are not owner-validated: such a run is never a baseline or a regression signal.
+        if _get(report, "dataset.synthetic") is not False:
+            differences.append(f"the {name} run used a synthetic (or unmarked) dataset")
     return differences
 
 

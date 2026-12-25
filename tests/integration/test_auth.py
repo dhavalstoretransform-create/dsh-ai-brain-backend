@@ -1,6 +1,7 @@
 """Authentication flows against the local PostgreSQL test database."""
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -121,6 +122,69 @@ def test_reusing_a_rotated_refresh_token_revokes_the_whole_session(api: ApiHelpe
     assert 'dsh_refresh=""' in replay.headers["set-cookie"] or "Max-Age=0" in replay.headers["set-cookie"]
     assert api.scalar("SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == 0
     assert api.get("/api/v1/auth/me", access_token).status_code == 401  # session's access token is dead too
+    assert "auth.token_reuse_detected" in [event for event, _ in api.audit_events()]
+
+
+def test_a_concurrent_refresh_within_the_grace_window_keeps_the_session(
+    make_api: Callable[..., ApiHelper],
+) -> None:
+    api = make_api(REFRESH_REUSE_GRACE_SECONDS=10)
+    api.create_user(EMAIL)
+    api.login(EMAIL)
+    first = api.refresh_cookie()
+    assert api.refresh(cookie=first).status_code == 200  # tab A
+    winner = api.refresh_cookie()
+
+    late = api.refresh(cookie=first)  # tab B sent the same token at the same time
+
+    assert late.status_code == 200, late.text
+    assert api.get("/api/v1/auth/me", late.json()["access_token"]).status_code == 200
+    assert api.scalar("SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == 2
+    events = api.audit_events()
+    assert "auth.token_reuse_detected" not in [event for event, _ in events]
+    assert [d.get("concurrent_reuse") for e, d in events if e == "auth.token_refreshed"] == [None, True]
+    assert api.refresh(cookie=winner).status_code == 200  # tab A's token still works
+
+
+def test_a_rotated_token_is_honoured_only_once_within_the_grace_window(
+    make_api: Callable[..., ApiHelper],
+) -> None:
+    api = make_api(REFRESH_REUSE_GRACE_SECONDS=10)
+    api.create_user(EMAIL)
+    api.login(EMAIL)
+    first = api.refresh_cookie()
+    assert api.refresh(cookie=first).status_code == 200
+    assert api.refresh(cookie=first).status_code == 200
+
+    assert api.refresh(cookie=first).status_code == 401
+    assert api.scalar("SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == 0
+    assert "auth.token_reuse_detected" in [event for event, _ in api.audit_events()]
+
+
+def test_no_grace_once_the_replacement_has_been_used(make_api: Callable[..., ApiHelper]) -> None:
+    api = make_api(REFRESH_REUSE_GRACE_SECONDS=10)
+    api.create_user(EMAIL)
+    api.login(EMAIL)
+    first = api.refresh_cookie()
+    assert api.refresh(cookie=first).status_code == 200
+    assert api.refresh().status_code == 200  # the replacement is rotated in turn
+
+    assert api.refresh(cookie=first).status_code == 401
+    assert api.scalar("SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL") == 0
+
+
+def test_no_grace_after_the_window(make_api: Callable[..., ApiHelper]) -> None:
+    api = make_api(REFRESH_REUSE_GRACE_SECONDS=10)
+    api.create_user(EMAIL)
+    api.login(EMAIL)
+    first = api.refresh_cookie()
+    assert api.refresh(cookie=first).status_code == 200
+    api.scalar(
+        "UPDATE refresh_tokens SET revoked_at = revoked_at - interval '11 seconds' "
+        "WHERE revoked_reason = 'rotated' RETURNING 1"
+    )
+
+    assert api.refresh(cookie=first).status_code == 401
     assert "auth.token_reuse_detected" in [event for event, _ in api.audit_events()]
 
 

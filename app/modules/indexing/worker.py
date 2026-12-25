@@ -320,6 +320,10 @@ class IndexingWorker(_IndexWorkerBase):
         erun = ctx.embedding_run
         async with self._sessions() as session, session.begin():
             await self._checkpoint(session, job_id)
+            # Share lock: a reconcile deletion batch holds this row exclusively while it re-checks which
+            # points are live, so a run created here is either visible to that re-check or writes its
+            # points only after the batch is deleted.
+            await session.get(KnowledgeVectorCollection, row.id, with_for_update={"read": True})
             run = await session.scalar(
                 select(KnowledgeIndexingRun)
                 .where(
@@ -623,6 +627,7 @@ class Report:
     incompatible: str | None = None
     repaired: int = 0
     deleted: int = 0
+    kept_live: int = 0  # deletion candidates a run started accounting for after the comparison
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -639,6 +644,7 @@ class Report:
             "incompatible": self.incompatible,
             "repaired": self.repaired,
             "deleted": self.deleted,
+            "kept_live": self.kept_live,
             "samples": {
                 "missing": self.missing[:_SAMPLE],
                 "mismatched": self.mismatched[:_SAMPLE],
@@ -701,11 +707,9 @@ class ReconcileWorker(_IndexWorkerBase):
                 await self._ensure_collection(job_id, stats, row)
             await self._repair(job_id, stats, row, expected, report)
         if report.incompatible is None and info is not None and delete_unexpected:
-            doomed = report.unexpected + report.deleted_still_present
-            for start in range(0, len(doomed), self._limits.batch_size):
-                batch = doomed[start : start + self._limits.batch_size]
-                await self._qdrant(job_id, stats, lambda b=batch: self._index.delete(row.name, b))
-                report.deleted += len(batch)
+            await self._delete_unaccounted(
+                job_id, stats, row, report.unexpected + report.deleted_still_present, report
+            )
         duration = int((time.monotonic() - started) * 1000)
         summary = {
             **report.summary(),
@@ -744,6 +748,50 @@ class ReconcileWorker(_IndexWorkerBase):
             repaired=report.repaired,
             deleted=report.deleted,
         )
+
+    async def _delete_unaccounted(
+        self,
+        job_id: uuid.UUID,
+        stats: Stats,
+        row: KnowledgeVectorCollection,
+        doomed: list[str],
+        report: Report,
+    ) -> None:
+        """Delete points no live run accounts for, re-checking PostgreSQL batch by batch.
+
+        The comparison is a snapshot. Since it was taken, an indexing run may have started, or re-indexed
+        the chunks of a deleted run (point ids are deterministic per chunk, so they are the same ids).
+        Each batch is re-checked while this job holds the collection row exclusively; ``IndexWorker._begin``
+        takes the row in share mode before creating or taking over a run, so every run that can write
+        points is either seen by the re-check or starts after the batch is gone (and writes its own points).
+        """
+        size = self._limits.batch_size
+        for start in range(0, len(doomed), size):
+            batch = doomed[start : start + size]
+            async with self._sessions() as session, session.begin():
+                await self._checkpoint(session, job_id)
+                await session.get(KnowledgeVectorCollection, row.id, with_for_update=True)
+                live = await self._live_point_ids(session, row)
+                safe = [pid for pid in batch if pid not in live]
+                report.kept_live += len(batch) - len(safe)
+                if safe:
+                    await self._qdrant(job_id, stats, lambda b=safe: self._index.delete(row.name, b))
+                    report.deleted += len(safe)
+            await self._hold(job_id)
+
+    async def _live_point_ids(self, session: AsyncSession, row: KnowledgeVectorCollection) -> set[str]:
+        """Point ids of every run in the collection whose points are not being or already deleted."""
+        chunk_ids = await session.scalars(
+            select(KnowledgeChunkEmbedding.chunk_id)
+            .join(
+                KnowledgeIndexingRun,
+                KnowledgeIndexingRun.embedding_run_id == KnowledgeChunkEmbedding.embedding_run_id,
+            )
+            .where(
+                KnowledgeIndexingRun.collection_id == row.id, KnowledgeIndexingRun.status.not_in(list(_GONE))
+            )
+        )
+        return {point_id(row.space_key, cid) for cid in chunk_ids}
 
     async def _expected(self, session: AsyncSession, row: KnowledgeVectorCollection) -> dict[str, _Expected]:
         rows = await session.execute(

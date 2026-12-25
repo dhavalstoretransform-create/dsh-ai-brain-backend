@@ -45,15 +45,20 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.exceptions import InvalidInputError, PermissionDeniedError, ServiceUnavailableError
+from app.core.exceptions import (
+    InvalidInputError,
+    PermissionDeniedError,
+    RateLimitedError,
+    ServiceUnavailableError,
+)
 from app.database.session import transaction
 from app.integrations.query_embedding import (
     QueryEmbedding,
@@ -77,7 +82,7 @@ from app.modules.knowledge.models import (
 )
 from app.modules.retrieval.audit import record_retrieval_event
 from app.modules.retrieval.hashing import AuditKeyMissingError, QueryHasher
-from app.modules.retrieval.models import RetrievalEndpoint, RetrievalOutcome
+from app.modules.retrieval.models import KnowledgeRetrievalEvent, RetrievalEndpoint, RetrievalOutcome
 from app.modules.retrieval.query import normalize_query
 from app.modules.vector_store.base import SearchHit, VectorIndex, VectorStoreError
 
@@ -326,6 +331,30 @@ class _Request:
             raise RetrievalAuditFailedError() from None
 
 
+USER_LIMIT_WINDOW_SECONDS = 60
+
+
+async def _recent_requests(session: AsyncSession, user_id: uuid.UUID) -> int:
+    """This user's searches in the last minute, from the audit rows every request writes.
+
+    The audit table is shared by every API process, so the limit holds across processes. Requests
+    already refused by this limit are not counted, so a client that keeps retrying is not locked out
+    for longer than the window. Concurrent requests may each pass the check before any is recorded:
+    the limit can be exceeded by the number of requests in flight at once.
+    """
+    since = func.now() - timedelta(seconds=USER_LIMIT_WINDOW_SECONDS)
+    count = await session.scalar(
+        select(func.count())
+        .select_from(KnowledgeRetrievalEvent)
+        .where(
+            KnowledgeRetrievalEvent.user_id == user_id,
+            KnowledgeRetrievalEvent.created_at >= since,
+            KnowledgeRetrievalEvent.outcome != RetrievalOutcome.RATE_LIMITED.value,
+        )
+    )
+    return count or 0
+
+
 async def _end_read_transaction(session: AsyncSession) -> None:
     """Release the connection before calling other services (only reads happened so far)."""
     await session.rollback()
@@ -348,6 +377,13 @@ async def search(
         logger.error("retrieval.search outcome=unavailable reason=audit_key_missing")
         raise AuditKeyMissingError()
     request = _Request(session, hasher, user.id, normalize_query(query), time.perf_counter())
+
+    # 0. Per-user rate limit, before any other work (one user must not exhaust the shared query
+    # embedding queue or the database for everyone).
+    per_minute = settings.RETRIEVAL_USER_REQUESTS_PER_MINUTE
+    if per_minute and await _recent_requests(session, user.id) >= per_minute:
+        await request.audit(RetrievalOutcome.RATE_LIMITED, "user_limit")
+        raise RateLimitedError(USER_LIMIT_WINDOW_SECONDS, "Too many searches. Please wait and try again.")
 
     # 1. Agent use. Unknown, inactive, unmapped and unpermitted look the same to the caller.
     try:

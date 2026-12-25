@@ -169,6 +169,13 @@ async def cmd_run(args: argparse.Namespace, settings: Settings) -> int:
     except DatasetError as exc:
         _print_dataset_errors(exc)
         return 1
+    if loaded.dataset.synthetic and not args.allow_synthetic:
+        # A synthetic file needs no validator, so it must not be scored as a benchmark by accident.
+        print(
+            "refused: the dataset is marked synthetic (fixture labels, not owner-validated); "
+            "pass --allow-synthetic to run it as a test"
+        )
+        return 2
     run_id = _run_id(args, loaded)
     if not RUN_ID.match(run_id):
         print("--run-id: 1-80 letters, digits, '.', '_' or '-'")
@@ -352,6 +359,11 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--output-dir", default=str(DEFAULT_OUTPUT))
     r.add_argument("--baseline", default=None, help="a previous report.json to compare with")
     r.add_argument("--thresholds", default=None, help="project thresholds (JSON)")
+    r.add_argument(
+        "--allow-synthetic",
+        action="store_true",
+        help="run a dataset marked synthetic (a test, never a benchmark or baseline)",
+    )
     r.add_argument(
         "--include-sensitive", action="store_true", help="also write details.private.json (local only)"
     )

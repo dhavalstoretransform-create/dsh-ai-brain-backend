@@ -411,6 +411,10 @@ python -m scripts.evaluate_retrieval run … --baseline evaluation/runs/kms-v1-b
 python -m scripts.evaluate_retrieval compare evaluation/runs/A/report.json evaluation/runs/B/report.json [--thresholds t.json] [--json]
 ```
 
+A dataset marked `synthetic: true` needs no validator, so `run` refuses it unless `--allow-synthetic` is
+given. A synthetic run is a test only: `compare` always marks it not comparable, so it is never a baseline
+and change thresholds are never applied to it.
+
 | Option | Default |
 |---|---|
 | `--k` | `1,3,5,10` (distinct, each ≤ the limit) |

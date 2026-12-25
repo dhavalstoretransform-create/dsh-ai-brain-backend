@@ -4,9 +4,10 @@ Every failure the client sees is generic ("Invalid email or password." / "Your s
 expired."). The precise reason goes to the audit log only.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from anyio import to_thread
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.client import ClientInfo
@@ -20,7 +21,7 @@ from app.core.security import (
     verify_password,
 )
 from app.modules.audit.service import AuditEvent, record_event
-from app.modules.authentication.models import RevocationReason
+from app.modules.authentication.models import RefreshToken, RevocationReason
 from app.modules.authentication.principal import AuthenticatedUser
 from app.modules.authentication.rate_limit import LoginRateLimiter
 from app.modules.authentication.sessions import (
@@ -101,7 +102,8 @@ async def refresh(
     if token is None:
         raise AuthenticationError(SESSION_EXPIRED)
 
-    if token.revoked_at is not None:
+    grace = token.revoked_at is not None and await _concurrent_rotation(session, settings, token)
+    if token.revoked_at is not None and not grace:
         if token.revoked_reason == RevocationReason.ROTATED:
             # An already-rotated token came back: it was copied. End the whole session.
             revoked = await revoke_family(session, token.family_id, RevocationReason.REUSE_DETECTED)
@@ -134,20 +136,54 @@ async def refresh(
         family_id=token.family_id,
         family_expires_at=token.family_expires_at,
     )
-    await session.flush()  # the new row must exist before the old one can point at it
-    token.revoked_at = datetime.now(UTC)
-    token.revoked_reason = RevocationReason.ROTATED.value
-    token.replaced_by_id = issued.refresh_token_id
+    details: dict[str, object] = {"session_id": str(token.family_id)}
+    if grace:
+        # The token keeps pointing at the replacement issued first; the session now has two live
+        # tokens, so any further reuse of this one is treated as theft.
+        details["concurrent_reuse"] = True
+    else:
+        await session.flush()  # the new row must exist before the old one can point at it
+        token.revoked_at = datetime.now(UTC)
+        token.revoked_reason = RevocationReason.ROTATED.value
+        token.replaced_by_id = issued.refresh_token_id
     record_event(
         session,
         AuditEvent.TOKEN_REFRESHED,
         client=client,
         actor_user_id=user.id,
         target_user_id=user.id,
-        details={"session_id": str(token.family_id)},
+        details=details,
     )
     await session.commit()
     return issued
+
+
+async def _concurrent_rotation(session: AsyncSession, settings: Settings, token: RefreshToken) -> bool:
+    """Whether a rotated token came back because of a concurrent refresh, not because it was copied.
+
+    True only if it was rotated at most REFRESH_REUSE_GRACE_SECONDS ago, its replacement has not
+    been used or revoked, and that replacement is the session's only live token: so a rotated token
+    is honoured at most once, and never after the session has moved on. The caller holds the row
+    lock on ``token``; the replacement is locked too, so a refresh with it cannot run alongside.
+    """
+    window = settings.REFRESH_REUSE_GRACE_SECONDS
+    if (
+        not window
+        or token.revoked_reason != RevocationReason.ROTATED
+        or token.revoked_at is None
+        or token.replaced_by_id is None
+        or datetime.now(UTC) - token.revoked_at > timedelta(seconds=window)
+    ):
+        return False
+    successor = await session.get(RefreshToken, token.replaced_by_id, with_for_update=True)
+    if successor is None or successor.revoked_at is not None:
+        return False
+    live = await session.scalar(
+        select(func.count())
+        .select_from(RefreshToken)
+        .where(RefreshToken.family_id == token.family_id, RefreshToken.revoked_at.is_(None))
+    )
+    return live == 1
 
 
 async def logout(session: AsyncSession, *, raw_token: str | None, client: ClientInfo) -> None:

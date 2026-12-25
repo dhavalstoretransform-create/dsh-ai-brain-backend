@@ -15,6 +15,14 @@ def make(**overrides: object) -> Settings:
     return Settings(_env_file=None, **{**VALID, **overrides})  # type: ignore[arg-type]
 
 
+def test_app_env_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment that forgets APP_ENV must fail at startup, not run with development relaxations."""
+    monkeypatch.delenv("APP_ENV", raising=False)
+    with pytest.raises(ValidationError, match="APP_ENV"):
+        make()
+    assert make(APP_ENV="production", QDRANT_API_KEY="k" * 32).is_production
+
+
 def test_defaults_and_secret_masking() -> None:
     settings = make()
 
